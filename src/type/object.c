@@ -1,100 +1,95 @@
 #include <lmk/const.h>
 #include <string.h>
 #include <stdlib.h>
-#include <stdio.h>
 
-static int objects = 0;
+// This starts out at 0.
+int objectCount = 0;
 
-std_lmk_Object* lmk_obj_init(LmkValueType valueType, int type, LmkFlag flags) {
-	std_lmk_Object* obj = calloc(1, sizeof(std_lmk_Object));
-	obj->flags = flags;
-	obj->valueType = valueType;
-	obj->id = ++objects;
-	obj->type = type;
+typedef struct {
+	lmk_destructor $dropFn;
+	std_lmk_int $type;
+	struct _lmk_Lifetime* $lifetime;
+	std_lmk_int $id;
+	std_lmk_any rest;
+}	lmk_Droppable;
 
-	// This is fair enough.
-	if(type >= typeTable->length) {
-		printf("Found a type code greater than the length of our type table. Maximum expected is '%ld' but found '%d'", typeTable->length - 1, type);
-		exit(1);
-	}
-
-	obj->typename = typeTable->types[type];
-	obj->value.asAny = undefined;
-
-	// Return the object because we are done.
-	return obj;
+std_lmk_any lmk_object_init(lmk_ObjectLifetime* lifetime, int size) {
+	std_lmk_any value = calloc(1, size);
+	lmk_object_push(lifetime, value);
+	return value;
 }
 
-// This is fair game.
-boolean lmk_obj_equals(std_lmk_Object* first, std_lmk_Object* other) {	
-	if(is_undefined(first)) {
-		return false;
+void lmk_object_move(std_lmk_any object, lmk_ObjectLifetime* lifetime, lmk_ObjectLifetime* other) {
+	lmk_object_remove(lifetime, object);
+	lmk_object_push(lifetime, object);
+}
+
+void lmk_object_push(lmk_ObjectLifetime* lifetime, std_lmk_any object) {
+	// First, check if this is in bounds.
+	if(lifetime->length + 1 >= lifetime->size) {
+		// Create the new array.
+		void** new = calloc(1, (lifetime->size + 32) * sizeof(void*));
+
+		// Copy this much...
+		memcpy(new, lifetime->objects, sizeof(std_lmk_any) * (lifetime->length));
+
+		// Deallocate the former body of entries.
+		free(lifetime->objects);
+
+		// Then we remap.
+		lifetime->objects = new; // The new raw pointer is the new vector we just initialized.
+		lifetime->size += 32; // Increase the number of elements therein by 32
 	}
 
-	if(is_undefined(other)) {
-		return false;
+	// Next, push it out appropriately.
+	lifetime->objects[lifetime->length++] = object;
+}
+
+void lmk_object_remove(lmk_ObjectLifetime* lifetime, std_lmk_any object) {
+	if(is_undefined(object) || is_undefined(lifetime) || is_undefined(lifetime->objects)) {
+		return;
 	}
 
-	// Start from here.
-	if(first->type != other->type) {
-		return false;
-	}
+	for(int i = 0; i < lifetime->length; i++) {
+		std_lmk_any found = lifetime->objects[i];
 
-	// If this checks out.
-	if(first == other) {
-		return true;
-	}
-
-	// This is a nice way of knowing.
-	switch(first->valueType) {
-		case RuntimeValue_Function:
-		case RuntimeValue_Runnable:
-		case RuntimeValue_Stream:
-		case RuntimeValue_Any: {
-			return first->value.asAny == other->value.asAny;
-		}
-
-		case RuntimeValue_Boolean: {
-			return first->value.asBoolean == other->value.asBoolean;
-		}
-
-		case RuntimeValue_Byte: {
-			return first->value.asByte == other->value.asByte;
-		}
-
-		case RuntimeValue_Float: {
-			return first->value.asFloat == other->value.asFloat;
-		}
-
-		case RuntimeValue_Int: {
-			return first->value.asInt == other->value.asInt;
-		}
-
-		case RuntimeValue_List: {
-			return lmk_list_equals(first->value.asList, other->value.asList);
-		}
-
-		case RuntimeValue_Long: {
-			return first->value.asLong == other->value.asLong;
-		}
-
-		case RuntimeValue_Pointer: {
-			return first->value.asPointer->address == other->value.asPointer->address;
-		}
-
-		case RuntimeValue_String: {
-			return lmk_str_equals(first->value.asString, other->value.asString);
-		}
-
-		case RuntimeValue_VeryPrecise: {
-			return first->value.asDouble == other->value.asDouble;
-		}
-
-		default: {
-			return false;
+		// If this is not undefined.
+		if(is_not_undefined(found) && object == found) {
+			lifetime->objects[i] = null; // Eliminate this one.
+			break;
 		}
 	}
+}
 
-	// Then you are good.
-	return true;
+lmk_ObjectLifetime* lmk_lifetime_init() {
+	lmk_ObjectLifetime* lifetime = (lmk_ObjectLifetime*) calloc(1, sizeof(lmk_ObjectLifetime));
+	lifetime->length = 0;
+	lifetime->size = 32;
+	lifetime->objects = calloc(32, sizeof(std_lmk_any));
+	return lifetime;
+}
+
+void lmk_lifetime_deallocate(lmk_ObjectLifetime* lifetime) {
+	if(is_undefined(lifetime) || is_undefined(lifetime->objects)) {
+		return;
+	}
+
+	for(int i = 0; i < lifetime->length; i++) {
+		lmk_Droppable* found =  (lmk_Droppable*) lifetime->objects[i];
+
+		// If this is not undefined.
+		if(is_not_undefined(found)) {
+			//* First, call the drop method of this type if it has one.
+			if(is_not_undefined(found->$dropFn)) {
+				found->$dropFn(found);
+			}
+
+			//* Afterwards drop it.
+			free(found);
+		}
+	}	
+
+	// After this, drop the entries in the lad.
+	free(lifetime->objects);
+	free(lifetime); // Then deallocate the lifetime.
 }

@@ -24,7 +24,7 @@
 /**
  * @brief This is used to show that an object is a Landmark object.
  */
-#define ObjectOf(T)	std_lmk_Object
+#define new_Object(T)	lmk_object_init(lifetime, sizeof(T))
 
 /**
  * @brief A helper macro used to define a list for convenience.
@@ -52,27 +52,46 @@
 #define is_not_undefined(x)		(x != undefined && x != null)
 
 /**
+ * @brief An integer object in Landmark.
+ */
+typedef int64_t		std_lmk_int;
+
+/**
  * @brief A boolean object in Landmark.
  */
-typedef uint8_t		boolean;
+typedef uint8_t		std_lmk_boolean;
 
 /**
  * @brief A single byte of information.
  */
-typedef uint8_t 		byte;
+typedef uint8_t 		std_lmk_byte;
+
+/**
+ * @brief The any type in the Landmark runtime.
+ */
+typedef void* 			std_lmk_any;
 
 /**
  * @brief A 128-bit integer in Landmark.
  */
-typedef __int128_t  LmkLong;
+typedef __int128_t 		std_lmk_long;
 
 /**
  * @brief A 128-bit floating point number in Landmark.
  */
-typedef __float128 LmkVeryPrecise;
+typedef __float128		std_lmk_very_precise;
+
+/**
+ * @brief A destructor according to Landmark specifications. This is the function used to drop all the 
+ * additional objects and references bound to an object right after it goes out of scope. 
+ */
+typedef void(*lmk_destructor)(std_lmk_any);
 
 // AoT declaration so nothing gets broken.
-struct _lmk_Object;
+struct _lmk_List;
+struct _lmk_Lifetime;
+struct _lmk_Pointer;
+struct _lmk_String;
 
 /**
  * @brief This is used to check if a given flag is set for 
@@ -98,23 +117,26 @@ typedef enum {
 	RuntimeFlag_Nullable = (1 << 27),
 }	LmkFlag;
 
-typedef enum {
-	RuntimeValue_Any = 1024,
-	RuntimeValue_Int,
-	RuntimeValue_Byte,
-	RuntimeValue_Boolean,
-	RuntimeValue_Float,
-	RuntimeValue_Long,
-	RuntimeValue_VeryLong,
-	RuntimeValue_VeryPrecise,
-	RuntimeValue_Pointer,
-	RuntimeValue_String,
-	RuntimeValue_List,
-	RuntimeValue_Runnable,
-	RuntimeValue_Stream,
-	RuntimeValue_Function,
-	RuntimeValue_Void,
-}	LmkValueType;
+/**
+ * @since 0.0.1
+ * @brief The runtime representation of a the lifetime of an object in Landmark. This is used to keep track of
+ * the objects that live inside of a 
+ */
+typedef struct _lmk_Lifetime {
+	/**
+	 * @brief The current number of objects this lifetime CAN take.
+	 */
+	int size;
+	/**
+	 * @brief The number of slots that have been used by this lifetime.
+	 */
+	int length;
+
+	/**
+	 * @brief The object that is referenced by this particular lifetime.
+	 */
+	std_lmk_any* objects;
+}	lmk_ObjectLifetime;
 
 /**
  * @since 0.0.1
@@ -122,9 +144,14 @@ typedef enum {
  * representation of all arrays.
  */
 typedef struct _lmk_List {
-	uint64_t length;
-	uint64_t capacity;
-	struct _lmk_Object** data;
+	lmk_destructor $dropFn;
+	std_lmk_int $type;
+	struct _lmk_Lifetime* $lifetime;
+	std_lmk_int $id;
+
+	std_lmk_int length;
+	std_lmk_int capacity;
+	std_lmk_any* data;
 }	std_lmk_List;
 
 /**
@@ -133,9 +160,14 @@ typedef struct _lmk_List {
  * we are pointing to is, its size, address, and additional information. I guess.
  */
 typedef struct _lmk_Pointer {
-	uint64_t size;
+	lmk_destructor $dropFn;
+	std_lmk_int $type;
+	struct _lmk_Lifetime* $lifetime;
+	std_lmk_int $id;
+
+	std_lmk_int size;
 	uintptr_t address;
-	void* data;
+	std_lmk_any data;
 }	std_lmk_Pointer;
 
 /**
@@ -143,68 +175,27 @@ typedef struct _lmk_Pointer {
  * @brief The runtime representation of a string in Landmark. This exists because at the fundamental level, 
  * we require this type during runtime.
  */
-typedef struct {
-	uint64_t length;
-	uint64_t capacity;
+typedef struct _lmk_String {
+	// Reflection oriented types.
+	lmk_destructor $dropFn;
+	std_lmk_int $type;
+	struct _lmk_Lifetime* $lifetime;
+	std_lmk_int $id;
+
+	// This is where all of this starts.
+	std_lmk_int length;
+	std_lmk_int capacity;
 	char* data;
-}	std_lmk_String;
+}	std_lmk_string;
 
 /**
  * @since 0.0.1
- * @brief The runtime representation of an object in Landmark. This exists because every function and value,
- * in the Landmark runtime is kind of an instance of this type. Even when it returns void, we still use this
- * type. The reason for that is accountability and logical implementation of all the high-level concepts
- * Landmark features.
+ * @brief The runtime representation of all the types inside a Landmark project.
  */
-typedef struct _lmk_Object {
-	/**
-	 * @brief The typeCode of this object. This is typically used to understand what exactly this object is.
-	 */
-	uint64_t type;
-
-	/**
-	 * @brief The ID of this object. This is useful for equality out of the box equality checking as it is the
-	 * only way we know how to.
-	 */
-	uint64_t id;
-
-	/**
-	 * @brief The ID of the type of this object. Used for basic runtime reflection.
-	 */
-	std_lmk_String* typename;
-
-	/**
-	 * @brief The flags of this object.
-	 */
-	LmkFlag flags;
-
-	/**
-	 * @brief The type of this object's value. Used for unwrapping.
-	 */
-	LmkValueType valueType;
-
-	/**
-	 * @brief The value of this object at runtime. This is used as a useful way of knowing what exactly the
-	 * object is during runtime in order to better understand the specifics of each object.
-	 */
-	union lmk_object_ObjectValue {
-		void* asAny;
-		int64_t asInt;
-		byte asByte;
-		boolean asBoolean;
-		double asFloat;
-		LmkLong asLong;
-		LmkVeryPrecise asDouble;
-		std_lmk_Pointer* asPointer;
-		std_lmk_String* asString;
-		std_lmk_List* asList;
-	}	value;
-}	std_lmk_Object;
-
 typedef struct __lmk_TypeTable {
 	uint64_t length;
 	uint64_t capacity;
-	std_lmk_String** types;
+	std_lmk_string** types;
 }	lmk_TypeTable;
 
 /**
@@ -213,21 +204,31 @@ typedef struct __lmk_TypeTable {
  * of an object at runtime.
  */
 extern lmk_TypeTable* typeTable;
+extern int objectCount;
+
+// For objects and lifetimes.
+std_lmk_any lmk_object_init(lmk_ObjectLifetime* lifetime, int size);
+void lmk_object_move(std_lmk_any object, lmk_ObjectLifetime* first, lmk_ObjectLifetime* second);
+void lmk_object_push(lmk_ObjectLifetime* lifetime, std_lmk_any object);
+void lmk_object_remove(lmk_ObjectLifetime* lifetime, std_lmk_any object);
+void lmk_lifetime_deallocate(lmk_ObjectLifetime* lifetime);
+lmk_ObjectLifetime* lmk_lifetime_init();
+std_lmk_string* lmk_typeOf(int id);
 
 // For lists.
-std_lmk_List* lmk_list_init(int64_t capacity);
-boolean lmk_list_equals(std_lmk_List* first, std_lmk_List* other);
+std_lmk_List* lmk_list_init(lmk_ObjectLifetime* lifetime, std_lmk_int type, int64_t capacity);
+void lmk_list_push(std_lmk_List* list, void* object);
+std_lmk_any lmk_list_get(std_lmk_List* list, std_lmk_int index);
 
 // For strings.
-std_lmk_String* lmk_str_init(char* value, uint32_t capacity);
-boolean lmk_str_equals(std_lmk_String* first, std_lmk_String* other);
-
-// For Objects
-std_lmk_Object* lmk_obj_init(LmkValueType LmkValueType, int type, LmkFlag flags);
-boolean lmk_obj_equals(std_lmk_Object* first, std_lmk_Object* other);
+std_lmk_string* lmk_str_init(lmk_ObjectLifetime* lifetime, std_lmk_int type, char* value, uint32_t capacity);
+std_lmk_boolean lmk_str_equals(std_lmk_string* first, std_lmk_string* other);
+void lmk_str_push(std_lmk_string* str, uint32_t single);
+int lmk_str_get(std_lmk_string* str, std_lmk_int index);
 
 // For the type table.
 lmk_TypeTable* lmk_table_init(uint64_t capacity);
-void lmk_table_push(lmk_TypeTable* table, std_lmk_String* type);
+void lmk_table_set(lmk_TypeTable* table, int position, std_lmk_string* type);
+void lmk_table_deallocate(lmk_TypeTable* table);
 
 #endif 
