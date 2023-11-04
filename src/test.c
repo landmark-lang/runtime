@@ -13,7 +13,7 @@ int main(int argc, char** args) {
 
     // This is fair enough.
     lmk_table_set(typeTable, 0, lmk_str_init(lifetime, 0, "std::lmk::base::string", -1));
-    lmk_table_set(typeTable, 1, lmk_str_init(lifetime, 0, "std::lmk::base::int", -1));
+    lmk_table_set(typeTable, 1, lmk_str_init(lifetime, 0, "std::lmk::base::int32", -1));
 
     // Push this away too.
     std_lmk_string* str = lmk_str_init(lifetime, 0, null, 32);

@@ -7,7 +7,7 @@ static void std_lmk_List_drop(std_lmk_List* string) {
 	free(string->data);
 }
 
-std_lmk_List* lmk_list_init(lmk_ObjectLifetime* lifetime, std_lmk_int type, int64_t capacity) {
+std_lmk_List* lmk_list_init(lmk_ObjectLifetime* lifetime, std_lmk_int64 type, int64_t capacity) {
 	// Just so we know.
 	if(capacity < 0) {
 		capacity = 32;
@@ -59,7 +59,7 @@ void lmk_list_push(std_lmk_List* list, void* object) {
 	list->data[list->length++] = object;
 }
 
-std_lmk_any lmk_list_get(std_lmk_List* list, std_lmk_int index) {
+std_lmk_any lmk_list_get(std_lmk_List* list, std_lmk_int64 index) {
 	if(index >= list->length) {
 		// TODO: We should probably panic about some out of bounds thing.
 		return 0;

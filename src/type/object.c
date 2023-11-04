@@ -7,9 +7,9 @@ int objectCount = 0;
 
 typedef struct {
 	lmk_destructor $dropFn;
-	std_lmk_int $type;
+	std_lmk_int64 $type;
 	struct _lmk_Lifetime* $lifetime;
-	std_lmk_int $id;
+	std_lmk_int64 $id;
 	std_lmk_any rest;
 }	lmk_Droppable;
 

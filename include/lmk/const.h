@@ -54,7 +54,7 @@
 /**
  * @brief An integer object in Landmark.
  */
-typedef int64_t		std_lmk_int;
+typedef int64_t		std_lmk_int64;
 
 /**
  * @brief A boolean object in Landmark.
@@ -145,12 +145,12 @@ typedef struct _lmk_Lifetime {
  */
 typedef struct _lmk_List {
 	lmk_destructor $dropFn;
-	std_lmk_int $type;
+	std_lmk_int64 $type;
 	struct _lmk_Lifetime* $lifetime;
-	std_lmk_int $id;
+	std_lmk_int64 $id;
 
-	std_lmk_int length;
-	std_lmk_int capacity;
+	std_lmk_int64 length;
+	std_lmk_int64 capacity;
 	std_lmk_any* data;
 }	std_lmk_List;
 
@@ -161,11 +161,11 @@ typedef struct _lmk_List {
  */
 typedef struct _lmk_Pointer {
 	lmk_destructor $dropFn;
-	std_lmk_int $type;
+	std_lmk_int64 $type;
 	struct _lmk_Lifetime* $lifetime;
-	std_lmk_int $id;
+	std_lmk_int64 $id;
 
-	std_lmk_int size;
+	std_lmk_int64 size;
 	uintptr_t address;
 	std_lmk_any data;
 }	std_lmk_Pointer;
@@ -178,13 +178,13 @@ typedef struct _lmk_Pointer {
 typedef struct _lmk_String {
 	// Reflection oriented types.
 	lmk_destructor $dropFn;
-	std_lmk_int $type;
+	std_lmk_int64 $type;
 	struct _lmk_Lifetime* $lifetime;
-	std_lmk_int $id;
+	std_lmk_int64 $id;
 
 	// This is where all of this starts.
-	std_lmk_int length;
-	std_lmk_int capacity;
+	std_lmk_int64 length;
+	std_lmk_int64 capacity;
 	char* data;
 }	std_lmk_string;
 
@@ -216,15 +216,15 @@ lmk_ObjectLifetime* lmk_lifetime_init();
 std_lmk_string* lmk_typeOf(int id);
 
 // For lists.
-std_lmk_List* lmk_list_init(lmk_ObjectLifetime* lifetime, std_lmk_int type, int64_t capacity);
+std_lmk_List* lmk_list_init(lmk_ObjectLifetime* lifetime, std_lmk_int64 type, int64_t capacity);
 void lmk_list_push(std_lmk_List* list, void* object);
-std_lmk_any lmk_list_get(std_lmk_List* list, std_lmk_int index);
+std_lmk_any lmk_list_get(std_lmk_List* list, std_lmk_int64 index);
 
 // For strings.
-std_lmk_string* lmk_str_init(lmk_ObjectLifetime* lifetime, std_lmk_int type, char* value, uint32_t capacity);
+std_lmk_string* lmk_str_init(lmk_ObjectLifetime* lifetime, std_lmk_int64 type, char* value, uint32_t capacity);
 std_lmk_boolean lmk_str_equals(std_lmk_string* first, std_lmk_string* other);
 void lmk_str_push(std_lmk_string* str, uint32_t single);
-int lmk_str_get(std_lmk_string* str, std_lmk_int index);
+int lmk_str_get(std_lmk_string* str, std_lmk_int64 index);
 
 // For the type table.
 lmk_TypeTable* lmk_table_init(uint64_t capacity);
