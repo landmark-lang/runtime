@@ -7,7 +7,7 @@ static void std_lmk_List_drop(std_lmk_List* string) {
 	free(string->data);
 }
 
-std_lmk_List* lmk_list_init(lmk_ObjectLifetime* lifetime, std_lmk_int64 type, int64_t capacity) {
+std_lmk_List* lmk_list_init(lmk_ObjectLifetime* lifetime, std_lmk_int64 type, std_lmk_int64 capacity) {
 	// Just so we know.
 	if(capacity < 0) {
 		capacity = 32;
@@ -27,7 +27,7 @@ std_lmk_List* lmk_list_init(lmk_ObjectLifetime* lifetime, std_lmk_int64 type, in
 	list->capacity = capacity;
 	list->data = calloc(capacity, sizeof(void*));
 
-	// Do this one.
+	//* Append this object to the lifetime and its memory to the lifetime.
 	lmk_object_push(lifetime, list);
 	lmk_object_push(lifetime, list->data);
 

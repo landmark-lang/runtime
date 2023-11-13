@@ -62,13 +62,13 @@ static void lmk_str_push_utf8_4(std_lmk_string* this, uint32_t item) {
 	lmk_str_push_char(this, trail3);
 }
 
-std_lmk_string* lmk_str_init(lmk_ObjectLifetime* lifetime, std_lmk_int64 type, char* value, uint32_t capacity) {
+std_lmk_string* lmk_str_init(lmk_ObjectLifetime* lifetime, char* value, uint32_t capacity) {
 	std_lmk_string* str = new_Object(std_lmk_string);
 
 	// First, we push the reflection values to the top of this one.
 	str->$lifetime = lifetime;
 	str->$id = objectCount++;
-	str->$type = type;
+	str->$type = 0;
 	str->$dropFn = (lmk_destructor)&std_lmk_string_drop;
 
 	// If this has a value...

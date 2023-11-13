@@ -6,6 +6,11 @@
 
 #include <stdint.h>
 
+#define LmkReflection lmk_destructor $dropFn;\
+	std_lmk_int64 $type;\
+	struct _lmk_Lifetime* $lifetime;\
+	std_lmk_int64 $id;\
+
 /**
  * @brief A Landmark-style forever loop.
  */
@@ -25,6 +30,11 @@
  * @brief This is used to show that an object is a Landmark object.
  */
 #define new_Object(T)	lmk_object_init(lifetime, sizeof(T))
+
+/**
+ * @brief 
+ */
+#define new_String(str)	lmk_str_init(lifetime, str, -1)
 
 /**
  * @brief A helper macro used to define a list for convenience.
@@ -144,15 +154,20 @@ typedef struct _lmk_Lifetime {
  * representation of all arrays.
  */
 typedef struct _lmk_List {
-	lmk_destructor $dropFn;
-	std_lmk_int64 $type;
-	struct _lmk_Lifetime* $lifetime;
-	std_lmk_int64 $id;
-
+	LmkReflection
 	std_lmk_int64 length;
 	std_lmk_int64 capacity;
 	std_lmk_any* data;
 }	std_lmk_List;
+
+/**
+ * @brief 
+ */
+typedef struct _lmk_Array {
+	LmkReflection
+	void* data;
+	std_lmk_int64 size;
+}	std_lmk_Array;
 
 /**
  * @since 0.0.1
@@ -160,14 +175,12 @@ typedef struct _lmk_List {
  * we are pointing to is, its size, address, and additional information. I guess.
  */
 typedef struct _lmk_Pointer {
-	lmk_destructor $dropFn;
-	std_lmk_int64 $type;
-	struct _lmk_Lifetime* $lifetime;
-	std_lmk_int64 $id;
+	LmkReflection
 
 	std_lmk_int64 size;
 	uintptr_t address;
 	std_lmk_any data;
+	std_lmk_int64 objectId;
 }	std_lmk_Pointer;
 
 /**
@@ -176,11 +189,7 @@ typedef struct _lmk_Pointer {
  * we require this type during runtime.
  */
 typedef struct _lmk_String {
-	// Reflection oriented types.
-	lmk_destructor $dropFn;
-	std_lmk_int64 $type;
-	struct _lmk_Lifetime* $lifetime;
-	std_lmk_int64 $id;
+	LmkReflection
 
 	// This is where all of this starts.
 	std_lmk_int64 length;
@@ -206,6 +215,9 @@ typedef struct __lmk_TypeTable {
 extern lmk_TypeTable* typeTable;
 extern int objectCount;
 
+// For errors and error handling.
+void lmk_runtime_panic(std_lmk_string* error);
+
 // For objects and lifetimes.
 std_lmk_any lmk_object_init(lmk_ObjectLifetime* lifetime, int size);
 void lmk_object_move(std_lmk_any object, lmk_ObjectLifetime* first, lmk_ObjectLifetime* second);
@@ -215,13 +227,16 @@ void lmk_lifetime_deallocate(lmk_ObjectLifetime* lifetime);
 lmk_ObjectLifetime* lmk_lifetime_init();
 std_lmk_string* lmk_typeOf(int id);
 
+// For arrays.
+std_lmk_Array* lmk_array_init(lmk_ObjectLifetime* lifetime, std_lmk_int64 type, std_lmk_int64 size);
+
 // For lists.
-std_lmk_List* lmk_list_init(lmk_ObjectLifetime* lifetime, std_lmk_int64 type, int64_t capacity);
+std_lmk_List* lmk_list_init(lmk_ObjectLifetime* lifetime, std_lmk_int64 type, std_lmk_int64 capacity);
 void lmk_list_push(std_lmk_List* list, void* object);
 std_lmk_any lmk_list_get(std_lmk_List* list, std_lmk_int64 index);
 
 // For strings.
-std_lmk_string* lmk_str_init(lmk_ObjectLifetime* lifetime, std_lmk_int64 type, char* value, uint32_t capacity);
+std_lmk_string* lmk_str_init(lmk_ObjectLifetime* lifetime, char* value, uint32_t capacity);
 std_lmk_boolean lmk_str_equals(std_lmk_string* first, std_lmk_string* other);
 void lmk_str_push(std_lmk_string* str, uint32_t single);
 int lmk_str_get(std_lmk_string* str, std_lmk_int64 index);

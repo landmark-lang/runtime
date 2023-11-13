@@ -12,11 +12,11 @@ int main(int argc, char** args) {
     printf("%s", args[0]);
 
     // This is fair enough.
-    lmk_table_set(typeTable, 0, lmk_str_init(lifetime, 0, "std::lmk::base::string", -1));
-    lmk_table_set(typeTable, 1, lmk_str_init(lifetime, 0, "std::lmk::base::int32", -1));
+    lmk_table_set(typeTable, 0, lmk_str_init(lifetime, "std::lmk::base::string", -1));
+    lmk_table_set(typeTable, 1, lmk_str_init(lifetime, "std::lmk::base::int32", -1));
 
     // Push this away too.
-    std_lmk_string* str = lmk_str_init(lifetime, 0, null, 32);
+    std_lmk_string* str = lmk_str_init(lifetime, null, 32);
     lmk_str_push(str, 1);
     lmk_str_push(str, 1);
 
