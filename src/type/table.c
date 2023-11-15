@@ -28,8 +28,8 @@ void lmk_table_deallocate(lmk_TypeTable* table) {
 
 std_lmk_string* lmk_typeOf(int id) {
 	if(typeTable->length > typeTable->capacity) {
-		printf("Type table overflow!!!\n");
-		exit(30);
+		void* lifetime = null;
+		lmk_runtime_panic(new_String("Type table overflow!!!"));
 	}
 
 	return typeTable->types[id];

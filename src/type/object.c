@@ -6,10 +6,7 @@
 int objectCount = 0;
 
 typedef struct {
-	lmk_destructor $dropFn;
-	std_lmk_int64 $type;
-	struct _lmk_Lifetime* $lifetime;
-	std_lmk_int64 $id;
+	LmkReflection
 	std_lmk_any rest;
 }	lmk_Droppable;
 
@@ -92,4 +89,27 @@ void lmk_lifetime_deallocate(lmk_ObjectLifetime* lifetime) {
 	// After this, drop the entries in the lad.
 	free(lifetime->objects);
 	free(lifetime); // Then deallocate the lifetime.
+}
+
+void lmk_object_deallocate(lmk_ObjectLifetime* lifetime, std_lmk_any object) {
+	if(is_undefined(object) || is_undefined(lifetime) || is_undefined(lifetime->objects)) {
+		return;
+	}
+
+	for(int i = 0; i < lifetime->length; i++) {
+		std_lmk_any found = lifetime->objects[i];
+
+		// If this is not undefined.
+		if(is_not_undefined(found) && object == found) {
+			//? If this has a drop function described for it....
+			if(is_not_undefined(((lmk_Droppable*)found)->$dropFn)) {
+				((lmk_Droppable*)found)->$dropFn(found);
+			}
+
+			//? Deallocate the object right now.
+			free(found); // Deallocate this object.
+			lifetime->objects[i] = null; // Eliminate this one.
+			break;
+		}
+	}
 }

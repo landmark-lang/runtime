@@ -224,6 +224,7 @@ void lmk_object_move(std_lmk_any object, lmk_ObjectLifetime* first, lmk_ObjectLi
 void lmk_object_push(lmk_ObjectLifetime* lifetime, std_lmk_any object);
 void lmk_object_remove(lmk_ObjectLifetime* lifetime, std_lmk_any object);
 void lmk_lifetime_deallocate(lmk_ObjectLifetime* lifetime);
+void lmk_object_deallocate(lmk_ObjectLifetime* lifetime, std_lmk_any object);
 lmk_ObjectLifetime* lmk_lifetime_init();
 std_lmk_string* lmk_typeOf(int id);
 
