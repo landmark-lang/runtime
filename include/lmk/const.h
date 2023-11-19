@@ -136,11 +136,11 @@ typedef struct _lmk_Lifetime {
 	/**
 	 * @brief The current number of objects this lifetime CAN take.
 	 */
-	int size;
+	std_lmk_int64 length;
 	/**
 	 * @brief The number of slots that have been used by this lifetime.
 	 */
-	int length;
+	std_lmk_int64 size;
 
 	/**
 	 * @brief The object that is referenced by this particular lifetime.
