@@ -1,6 +1,9 @@
 # define the C compiler to use
 CC = zig cc
 
+# Our archiver
+AR = zig ar
+
 # The Windows target
 TARGET_WINDOWS=x86_64-windows
 
@@ -25,12 +28,9 @@ SRCS = $(shell find src/ -maxdepth 4 -type f -regex ".*\.c")
 # define the C object files 
 OBJS = $(SRCS:.c=.o)
 
-# define the executable file 
-ifeq ($(TARGET), x86_64-windows)
-MAIN = ../bin/lmk.exe
-else
-MAIN = ../bin/lmk
-endif
+# The final library is as follows.
+MAIN = ../bin/librt_lmk.$(TARGET).a
+
 #
 # The following part of the makefile is generic; it can be used to 
 # build any executable just by changing the definitions above and by
@@ -51,7 +51,7 @@ all:    $(MAIN)
 	@echo  Landmark runtime has been built
 
 $(MAIN): $(OBJS) 
-	$(CC) $(CFLAGS) $(INCLUDES) -o $(MAIN) $(OBJS) $(LFLAGS) $(LIBS) --target=$(TARGET)
+	$(AR) rs $@ $^
 
 .c.o:
 	$(CC) $(CFLAGS) $(INCLUDES) -c $<  -o $@ --target=$(TARGET)

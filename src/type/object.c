@@ -6,73 +6,30 @@
 int objectCount = 0;
 
 typedef struct {
-	LmkReflection
-	std_lmk_any rest;
+	lmk_destructor $dropFn; 
+	int64_t $type;
+	LmkLifetime* $lifetime;
+	int64_t $id;
+	void* rest;
 }	lmk_Droppable;
 
-std_lmk_any lmk_object_init(lmk_ObjectLifetime* lifetime, int size) {
-	std_lmk_any value = calloc(1, size);
-	lmk_object_push(lifetime, value);
-	return value;
-}
+// The functions for lifetimes first.
 
-void lmk_object_move(std_lmk_any object, lmk_ObjectLifetime* lifetime, lmk_ObjectLifetime* other) {
-	lmk_object_remove(lifetime, object);
-	lmk_object_push(lifetime, object);
-}
-
-void lmk_object_push(lmk_ObjectLifetime* lifetime, std_lmk_any object) {
-	// First, check if this is in bounds.
-	if(lifetime->length + 1 >= lifetime->size) {
-		// Create the new array.
-		void** new = calloc(1, (lifetime->size + 32) * sizeof(void*));
-
-		// Copy this much...
-		memcpy(new, lifetime->objects, sizeof(std_lmk_any) * (lifetime->length));
-
-		// Deallocate the former body of entries.
-		free(lifetime->objects);
-
-		// Then we remap.
-		lifetime->objects = new; // The new raw pointer is the new vector we just initialized.
-		lifetime->size += 32; // Increase the number of elements therein by 32
-	}
-
-	// Next, push it out appropriately.
-	lifetime->objects[lifetime->length++] = object;
-}
-
-void lmk_object_remove(lmk_ObjectLifetime* lifetime, std_lmk_any object) {
-	if(is_undefined(object) || is_undefined(lifetime) || is_undefined(lifetime->objects)) {
-		return;
-	}
-
-	for(int i = 0; i < lifetime->length; i++) {
-		std_lmk_any found = lifetime->objects[i];
-
-		// If this is not undefined.
-		if(is_not_undefined(found) && object == found) {
-			lifetime->objects[i] = null; // Eliminate this one.
-			break;
-		}
-	}
-}
-
-lmk_ObjectLifetime* lmk_lifetime_init() {
-	lmk_ObjectLifetime* lifetime = (lmk_ObjectLifetime*) calloc(1, sizeof(lmk_ObjectLifetime));
-	lifetime->length = 0;
-	lifetime->size = 32;
-	lifetime->objects = calloc(32, sizeof(std_lmk_any));
+LmkLifetime* lmk_lifetime_init() {
+	LmkLifetime* lifetime = (LmkLifetime*) calloc(1, sizeof(LmkLifetime));
+	lifetime->size = 0;
+	lifetime->capacity = 32;
+	lifetime->data = calloc(32, sizeof(void*));
 	return lifetime;
 }
 
-void lmk_lifetime_deallocate(lmk_ObjectLifetime* lifetime) {
-	if(is_undefined(lifetime) || is_undefined(lifetime->objects)) {
+void lmk_lifetime_deallocate(LmkLifetime* lifetime) {
+	if(is_undefined(lifetime) || is_undefined(lifetime->data)) {
 		return;
 	}
 
-	for(int i = 0; i < lifetime->length; i++) {
-		lmk_Droppable* found =  (lmk_Droppable*) lifetime->objects[i];
+	for(int i = 0; i < lifetime->size; i++) {
+		lmk_Droppable* found =  (lmk_Droppable*) lifetime->data[i];
 
 		// If this is not undefined.
 		if(is_not_undefined(found)) {
@@ -87,17 +44,70 @@ void lmk_lifetime_deallocate(lmk_ObjectLifetime* lifetime) {
 	}	
 
 	// After this, drop the entries in the lad.
-	free(lifetime->objects);
+	free(lifetime->data);
 	free(lifetime); // Then deallocate the lifetime.
 }
 
-void lmk_object_deallocate(lmk_ObjectLifetime* lifetime, std_lmk_any object) {
-	if(is_undefined(object) || is_undefined(lifetime) || is_undefined(lifetime->objects)) {
+
+// The functions for objects next.
+
+void* lmk_object_init(LmkLifetime* lifetime, int size) {
+	void* value = calloc(1, size);
+	lmk_object_push(lifetime, value);
+	return value;
+}
+
+void lmk_object_push(LmkLifetime* lifetime, void* object) {
+	// First, check if this is in bounds.
+	if(lifetime->size + 1 >= lifetime->capacity) {
+		// Create the new array.
+		void** new = calloc(1, (lifetime->capacity + 32) * sizeof(void*));
+
+		// Copy this much...
+		memcpy(new, lifetime->data, sizeof(void*) * (lifetime->size));
+
+		// Deallocate the former body of entries.
+		free(lifetime->data);
+
+		// Then we remap.
+		lifetime->data = new; // The new raw pointer is the new vector we just initialized.
+		lifetime->capacity += 32; // Increase the number of elements therein by 32
+	}
+
+	// This is the new lifetime of this object.
+	((lmk_Droppable*)object)->$lifetime = lifetime;
+
+	// Next, push it out appropriately.
+	lifetime->data[lifetime->size++] = object;
+}
+
+void lmk_object_remove(LmkLifetime* lifetime, void* object) {
+	if(is_undefined(object) || is_undefined(lifetime) || is_undefined(lifetime->data)) {
 		return;
 	}
 
-	for(int i = 0; i < lifetime->length; i++) {
-		std_lmk_any found = lifetime->objects[i];
+	for(int i = 0; i < lifetime->size; i++) {
+		void* found = lifetime->data[i];
+
+		// If this is not undefined.
+		if(is_not_undefined(found) && object == found) {
+			lifetime->data[i] = null; // Eliminate this one.
+			((lmk_Droppable*)found)->$lifetime = null;
+			break;
+		}
+	}
+}
+
+void lmk_object_delete(void* value) {
+	lmk_Droppable* object = (lmk_Droppable*)value;
+	LmkLifetime* lifetime = object->$lifetime;
+
+	if(is_undefined(object) || is_undefined(lifetime) || is_undefined(lifetime->data)) {
+		return;
+	}
+
+	for(int i = 0; i < lifetime->data; i++) {
+		void* found = lifetime->data[i];
 
 		// If this is not undefined.
 		if(is_not_undefined(found) && object == found) {
@@ -108,8 +118,8 @@ void lmk_object_deallocate(lmk_ObjectLifetime* lifetime, std_lmk_any object) {
 
 			//? Deallocate the object right now.
 			free(found); // Deallocate this object.
-			lifetime->objects[i] = null; // Eliminate this one.
+			lifetime->data[i] = null; // Eliminate this one.
 			break;
 		}
-	}
+	}	
 }
