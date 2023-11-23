@@ -92,11 +92,14 @@ void* lmk_object_init(LmkLifetime* lifetime, int size);
 void lmk_object_push(LmkLifetime* lifetime, void* object);
 void lmk_object_remove(LmkLifetime* lifetime, void* object);
 void lmk_object_delete(void* object);
-void lmk_object_deallocate(LmkLifetime* lifetime, void* object);
 
 // For managing the type table.
 lmk_TypeTable* lmk_table_init(uint64_t capacity);
 void lmk_table_set(lmk_TypeTable* table, int position, LmkType type);
 void lmk_table_deallocate(lmk_TypeTable* table);
+
+// For retrieving the type of a variable at runtime.
+char* lmk_typeOf(uint64_t id);
+void lmk_runtime_panic(char* error);
 
 #endif // __std_lmk_runtime

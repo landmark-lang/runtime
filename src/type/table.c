@@ -26,10 +26,10 @@ void lmk_table_deallocate(lmk_TypeTable* table) {
 	free(table);
 }
 
-LmkType lmk_typeOf(int id) {
+char* lmk_typeOf(uint64_t id) {
 	if(typeTable->length > typeTable->capacity) {
 		lmk_runtime_panic("Type table overflow!!!");
 	}
 
-	return typeTable->types[id];
+	return typeTable->types[id].name;
 }
