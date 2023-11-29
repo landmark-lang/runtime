@@ -15,6 +15,12 @@
 
 #define false               (0)
 
+#define mut
+
+#define Nullable
+
+#define final
+
 /**
  * The data type used to represent destructor functions in Landmark.
  */
@@ -26,13 +32,20 @@ typedef void(*lmk_destructor)(void*);
 #define $LmkReflection      lmk_destructor $dropFn; \
                             std_lmk_int64 $type;\
                             LmkLifetime* $lifetime;\
-                            std_lmk_int64 $id;
+                            std_lmk_int64 $id;\
+							std_lmk_int64 $size;
 
 /**
  * @brief Shorthand macro used to create a new lifetime for all reference types within a function body. This is 
  * particularly useful because I do not want to have to emit that code by hand every time.
  */
 #define $new_Lifetime       LmkLifetime* $lifetime = lmk_lifetime_init()
+
+/**
+ * @brief This is used in constructors to kind of bind objects to the 'eternal' static lifetime. This is done because
+ * we cannot create any new objects without a lifetime.
+ */
+#define $initInstance_Lifetime	if(is_undefined($lifetime)) $lifetime = $__static
 
 /**
  * Shorthand macro used to deallocate the lifetime in this specific scope. This is usually used to clean up all memory
@@ -67,6 +80,14 @@ typedef struct __lmk_TypeTable {
 	LmkType* types;
 }	lmk_TypeTable;
 
+typedef struct {
+	lmk_destructor $dropFn; 
+	int64_t $type;
+	LmkLifetime* $lifetime;
+	int64_t $id;
+	int64_t $size;
+}	lmk_Droppable;
+
 /**
  * @since 0.0.1
  * @brief The list of all types found at compile time and the way the Landmark runtime keeps track of the type
@@ -97,6 +118,21 @@ void lmk_object_delete(void* object);
 lmk_TypeTable* lmk_table_init(uint64_t capacity);
 void lmk_table_set(lmk_TypeTable* table, int position, LmkType type);
 void lmk_table_deallocate(lmk_TypeTable* table);
+
+// For managing memory kind of.
+void* lmk_chunk_alloc(int size);
+void lmk_chunk_dealloc(void* chunk);
+uint8_t lmk_ptr_getByteAt(void* ptr, int i);
+void lmk_ptr_setByteAt(mut void* ptr, int i, uint8_t value);
+int lmk_ptr_size(void* ptr);
+
+void lmk_libc_free(void* chunk);
+void* lmk_libc_malloc(uint32_t size);
+
+uint8_t* lmk_getRawOf(void* value);
+uint64_t lmk_getReference(void* value);
+void* lmk_checkValidPointer(uint64_t address);
+
 
 // For retrieving the type of a variable at runtime.
 char* lmk_typeOf(uint64_t id);

@@ -4,14 +4,7 @@
 
 // This starts out at 0.
 int objectCount = 0;
-
-typedef struct {
-	lmk_destructor $dropFn; 
-	int64_t $type;
-	LmkLifetime* $lifetime;
-	int64_t $id;
-	void* rest;
-}	lmk_Droppable;
+LmkLifetime* $__static;
 
 // The functions for lifetimes first.
 
@@ -50,9 +43,10 @@ void lmk_lifetime_deallocate(LmkLifetime* lifetime) {
 
 
 // The functions for objects next.
-
 void* lmk_object_init(LmkLifetime* lifetime, int size) {
-	void* value = calloc(1, size);
+	lmk_Droppable* value = calloc(1, size);
+	value->$size = size;
+	value->$id = objectCount++;
 	lmk_object_push(lifetime, value);
 	return value;
 }
@@ -106,7 +100,7 @@ void lmk_object_delete(void* value) {
 		return;
 	}
 
-	for(int i = 0; i < lifetime->data; i++) {
+	for(int i = 0; i < lifetime->size; i++) {
 		void* found = lifetime->data[i];
 
 		// If this is not undefined.
