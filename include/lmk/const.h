@@ -42,10 +42,11 @@ typedef void(*lmk_destructor)(void*);
 #define $new_Lifetime       LmkLifetime* $lifetime = lmk_lifetime_init()
 
 /**
- * @brief This is used in constructors to kind of bind objects to the 'eternal' static lifetime. This is done because
- * we cannot create any new objects without a lifetime.
+ * @brief This is used in constructors to kind of bind something to the 'this' pointer in the case that the 
+ * 'this' pointer is not something predefined.
  */
-#define $initInstance_Lifetime	if(is_undefined($lifetime)) $lifetime = $__static
+#define $initInstance(type)		if(is_undefined(this))\
+									this = lmk_object_init($lifetime, sizeof(type))
 
 /**
  * Shorthand macro used to deallocate the lifetime in this specific scope. This is usually used to clean up all memory
@@ -54,9 +55,9 @@ typedef void(*lmk_destructor)(void*);
 #define $destroy_Lifetime   lmk_lifetime_deallocate($lifetime)
 
 /**
- * Shorthad macro used to deallocate the lifetime in thi
+ * Shorthand macro used to d
  */
-#define $delete(object)     lmk_object_remove($lifetime)
+#define $delete(object)     lmk_object_remove($lifetime);
 
 typedef struct __lmk_TypeInfo {
 	char* name;
