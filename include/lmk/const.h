@@ -3,6 +3,12 @@
 
 #include <stdint.h>
 
+#define LMK_OBJ_MAGIC		(0xDEADFEED)
+
+#define LMK_OBJ_RESV1		(0xBABA)
+
+#define LMK_OBJ_RESV2		(0xFFFF)
+
 #define null                ((void*)0)
 
 #define undefined           null
@@ -29,11 +35,14 @@ typedef void(*lmk_destructor)(void*);
 /**
  * A macro thrown into every class in Landmark so that there would be proper execution at runtime.
  */
-#define $LmkReflection      lmk_destructor $dropFn; \
-                            std_lmk_int64 $type;\
-                            LmkLifetime* $lifetime;\
-                            std_lmk_int64 $id;\
-							std_lmk_int64 $size;
+#define $LmkReflection      uint32_t $magic;\
+							uint16_t $reserved0;\
+							lmk_destructor $dropFn;\
+							uintptr_t $type;\
+							uint16_t $reserved1;\
+							uint16_t $refs;\
+							uintptr_t $id;\
+							uintptr_t $size;
 
 /**
  * @brief Shorthand macro used to create a new lifetime for all reference types within a function body. This is 
@@ -45,8 +54,15 @@ typedef void(*lmk_destructor)(void*);
  * @brief This is used in constructors to kind of bind something to the 'this' pointer in the case that the 
  * 'this' pointer is not something predefined.
  */
-#define $initInstance(type)		if(is_undefined(this))\
-									this = lmk_object_init($lifetime, sizeof(type))
+#define $initInstance(type, code)	if(is_undefined(this)) {\
+										type $instance = (type){0};\
+										$instance.$type = code;\
+										$instance.$id = objectCount++;\
+										$instance.$magic = LMK_OBJ_MAGIC;\
+										$instance.$reserved0 = LMK_OBJ_RESV1;\
+										$instance.$reserved1 = LMK_OBJ_RESV2;\
+										this = &$instance;\
+									}
 
 /**
  * Shorthand macro used to deallocate the lifetime in this specific scope. This is usually used to clean up all memory
@@ -66,9 +82,8 @@ typedef struct __lmk_TypeInfo {
 }	LmkType;
 
 typedef struct lmk_ObjectLifetime {
-    int64_t size;
-    int64_t capacity;
-    void** data;
+	/// @brief The base of our allocation tracker where this particular lifetime starts in the allocation tracker.
+    int64_t start;
 }	LmkLifetime;
 
 /**
@@ -82,12 +97,21 @@ typedef struct __lmk_TypeTable {
 }	lmk_TypeTable;
 
 typedef struct {
-	lmk_destructor $dropFn; 
-	int64_t $type;
-	LmkLifetime* $lifetime;
-	int64_t $id;
-	int64_t $size;
+	uint32_t $magic;
+	uint16_t $reserved0;
+	lmk_destructor $dropFn;
+	uintptr_t $type;
+	uint16_t $reserved1;
+	uint16_t $refs;
+	uintptr_t $id;
+	uintptr_t $size;
 }	lmk_Droppable;
+
+typedef struct __LMK_ALLOC_TABLE {
+	uintptr_t* values;
+	uint64_t capacity;
+	uint64_t length;
+}	LmkAllocMeta;
 
 /**
  * @since 0.0.1
@@ -96,9 +120,7 @@ typedef struct {
  */
 extern lmk_TypeTable* typeTable;
 extern int objectCount;
-
-// For errors and error handling.
-extern void lmk_runtime_panic(char* error);
+extern LmkAllocMeta* $__allocTracker;
 
 /**
  * @brief The static lifetime that generally means that this lives forever.
@@ -108,12 +130,7 @@ extern LmkLifetime* $__static;
 // For managing lifetimes.
 LmkLifetime* lmk_lifetime_init();
 void lmk_lifetime_deallocate(LmkLifetime* lifetime);
-
-// For managing memory allocation and things like that.
-void* lmk_object_init(LmkLifetime* lifetime, int size);
-void lmk_object_push(LmkLifetime* lifetime, void* object);
-void lmk_object_remove(LmkLifetime* lifetime, void* object);
-void lmk_object_delete(void* object);
+LmkAllocMeta* lmk_alloc_new();
 
 // For managing the type table.
 lmk_TypeTable* lmk_table_init(uint64_t capacity);
@@ -125,6 +142,8 @@ void* lmk_chunk_alloc(int size);
 void lmk_chunk_dealloc(void* chunk);
 uint8_t lmk_ptr_getByteAt(void* ptr, int i);
 void lmk_ptr_setByteAt(mut void* ptr, int i, uint8_t value);
+void* lmk_ptr_getValueAtOffset(void* ptr, int offset, int size);
+void lmk_ptr_setValueAtOffset(void* ptr, int offset, int size, void* value);
 int lmk_ptr_size(void* ptr);
 
 void lmk_libc_free(void* chunk);
@@ -137,6 +156,6 @@ void* lmk_checkValidPointer(uint64_t address);
 
 // For retrieving the type of a variable at runtime.
 char* lmk_typeOf(uint64_t id);
-void lmk_runtime_panic(char* error);
+void lmk_runtime_panic(uint8_t* error);
 
 #endif // __std_lmk_runtime

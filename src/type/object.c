@@ -5,115 +5,49 @@
 // This starts out at 0.
 int objectCount = 0;
 LmkLifetime* $__static;
+LmkAllocMeta* $__allocTracker = null;
 
 // The functions for lifetimes first.
 
 LmkLifetime* lmk_lifetime_init() {
+	//? If the alloctracker has not yet been instantiated... spawn it.
+	if(is_undefined($__allocTracker)) {
+		$__allocTracker = lmk_alloc_new();
+	}
+
 	LmkLifetime* lifetime = (LmkLifetime*) calloc(1, sizeof(LmkLifetime));
-	lifetime->size = 0;
-	lifetime->capacity = 32;
-	lifetime->data = calloc(32, sizeof(void*));
+	lifetime->start = $__allocTracker->length;
 	return lifetime;
 }
 
 void lmk_lifetime_deallocate(LmkLifetime* lifetime) {
-	if(is_undefined(lifetime) || is_undefined(lifetime->data)) {
+	if(is_undefined(lifetime)) {
 		return;
 	}
 
-	for(int i = 0; i < lifetime->size; i++) {
-		lmk_Droppable* found =  (lmk_Droppable*) lifetime->data[i];
+	for(int i = lifetime->start; i < $__allocTracker->length; i++) {
+		lmk_Droppable* found =  (lmk_Droppable*) $__allocTracker->values[i];
 
 		// If this is not undefined.
 		if(is_not_undefined(found)) {
-			//* First, call the drop method of this type if it has one.
-			if(is_not_undefined(found->$dropFn)) {
-				found->$dropFn(found);
+			//? If this had no more references...
+			if(found->$refs > 0) {
+				--(found->$refs); // Decrement the reference count.
 			}
 
-			//* Afterwards drop it.
-			free(found);
+			//? If this has no more dangling references, now, you can deallocate it.
+			else {
+				//* First, call the drop method of this type if it has one.
+				if(is_not_undefined(found->$dropFn)) {
+					found->$dropFn(found);
+				}
+
+				//* Afterwards drop it.
+				free(found);
+			}
 		}
-	}	
+	}
 
 	// After this, drop the entries in the lad.
-	free(lifetime->data);
 	free(lifetime); // Then deallocate the lifetime.
-}
-
-
-// The functions for objects next.
-void* lmk_object_init(LmkLifetime* lifetime, int size) {
-	lmk_Droppable* value = calloc(1, size);
-	value->$size = size;
-	value->$id = objectCount++;
-	lmk_object_push(lifetime, value);
-	return value;
-}
-
-void lmk_object_push(LmkLifetime* lifetime, void* object) {
-	// First, check if this is in bounds.
-	if(lifetime->size + 1 >= lifetime->capacity) {
-		// Create the new array.
-		void** new = calloc(1, (lifetime->capacity + 32) * sizeof(void*));
-
-		// Copy this much...
-		memcpy(new, lifetime->data, sizeof(void*) * (lifetime->size));
-
-		// Deallocate the former body of entries.
-		free(lifetime->data);
-
-		// Then we remap.
-		lifetime->data = new; // The new raw pointer is the new vector we just initialized.
-		lifetime->capacity += 32; // Increase the number of elements therein by 32
-	}
-
-	// This is the new lifetime of this object.
-	((lmk_Droppable*)object)->$lifetime = lifetime;
-
-	// Next, push it out appropriately.
-	lifetime->data[lifetime->size++] = object;
-}
-
-void lmk_object_remove(LmkLifetime* lifetime, void* object) {
-	if(is_undefined(object) || is_undefined(lifetime) || is_undefined(lifetime->data)) {
-		return;
-	}
-
-	for(int i = 0; i < lifetime->size; i++) {
-		void* found = lifetime->data[i];
-
-		// If this is not undefined.
-		if(is_not_undefined(found) && object == found) {
-			lifetime->data[i] = null; // Eliminate this one.
-			((lmk_Droppable*)found)->$lifetime = null;
-			break;
-		}
-	}
-}
-
-void lmk_object_delete(void* value) {
-	lmk_Droppable* object = (lmk_Droppable*)value;
-	LmkLifetime* lifetime = object->$lifetime;
-
-	if(is_undefined(object) || is_undefined(lifetime) || is_undefined(lifetime->data)) {
-		return;
-	}
-
-	for(int i = 0; i < lifetime->size; i++) {
-		void* found = lifetime->data[i];
-
-		// If this is not undefined.
-		if(is_not_undefined(found) && object == found) {
-			//? If this has a drop function described for it....
-			if(is_not_undefined(((lmk_Droppable*)found)->$dropFn)) {
-				((lmk_Droppable*)found)->$dropFn(found);
-			}
-
-			//? Deallocate the object right now.
-			free(found); // Deallocate this object.
-			lifetime->data[i] = null; // Eliminate this one.
-			break;
-		}
-	}	
 }

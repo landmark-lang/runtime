@@ -5,8 +5,6 @@
 
 LmkAllocMeta* lmk_alloc_new() {
 	LmkAllocMeta* meta = calloc(1, sizeof(LmkAllocMeta));
-	meta->$id = objectCount++;
-	meta->$size = sizeof(LmkAllocMeta);
 	meta->capacity = 1024;
 	meta->length = 0;
 	meta->values = calloc(1024, sizeof(uintptr_t));
@@ -18,6 +16,12 @@ uintptr_t lmk_alloc_get(uintptr_t addr) {
 		return 0;
 	}
 
+	//? If this was not allocated by the Landmark runtime or has been corrupted...
+	if(((lmk_Droppable*)addr)->$magic != LMK_OBJ_MAGIC) {
+		return 0; // We cannot remote it.
+	}
+
+	//? We check each address and try to match it with anything we have found.
 	for(int i = 0; i < $__allocTracker->length; i++) {
 		uintptr_t value = *($__allocTracker->values + (i * sizeof(uintptr_t)));
 
@@ -49,6 +53,11 @@ void lmk_alloc_push(uintptr_t addr) {
 uint8_t lmk_alloc_remove(uintptr_t addr) {
 	if(!addr) {
 		return false;
+	}
+
+	//? If this was not allocated by the Landmark runtime or has been corrupted...
+	if(((lmk_Droppable*)addr)->$magic != LMK_OBJ_MAGIC) {
+		return false; // We cannot remote it.
 	}
 
 	//? We check each address that we have saved.
