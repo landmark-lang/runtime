@@ -11,7 +11,7 @@ void* lmk_chunk_alloc(int size) {
 	// First, allocate this entire chunk of memory.
 	lmk_Droppable* chunk = calloc(1, size + sizeof(lmk_Droppable));
 	chunk->$size = size;
-	chunk->$id = objectCount++;
+	chunk->$id = $objectCount++;
 	chunk->$refs = 0;
 	chunk->$magic = LMK_OBJ_MAGIC;
 	chunk->$reserved0 = LMK_OBJ_RESV1;

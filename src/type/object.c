@@ -3,18 +3,13 @@
 #include <stdlib.h>
 
 // This starts out at 0.
-int objectCount = 0;
+int $objectCount = 0;
 LmkLifetime* $__static;
 LmkAllocMeta* $__allocTracker = null;
 
 // The functions for lifetimes first.
 
 LmkLifetime* lmk_lifetime_init() {
-	//? If the alloctracker has not yet been instantiated... spawn it.
-	if(is_undefined($__allocTracker)) {
-		$__allocTracker = lmk_alloc_new();
-	}
-
 	LmkLifetime* lifetime = (LmkLifetime*) calloc(1, sizeof(LmkLifetime));
 	lifetime->start = $__allocTracker->length;
 	return lifetime;

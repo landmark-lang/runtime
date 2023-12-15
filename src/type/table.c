@@ -11,14 +11,14 @@ lmk_TypeTable* lmk_table_init(uint64_t capacity) {
 	return table;
 }
 
-void lmk_table_set(lmk_TypeTable* table, int position, LmkType type) {
+void lmk_table_set(lmk_TypeTable* table, int position, LmkType* type) {
 	if(position > table->capacity) {
 		printf("Type table overflow!!!\n");
 		return;
 	}
 
 	// Push this up top.
-	table->types[position] = type;
+	table->types[position] = *type;
 }
 
 void lmk_table_deallocate(lmk_TypeTable* table) {
@@ -26,10 +26,22 @@ void lmk_table_deallocate(lmk_TypeTable* table) {
 	free(table);
 }
 
+LmkType* lmk_type_init(const char* alias, int length, int code) {
+	LmkType* type = (LmkType*)lmk_chunk_alloc(sizeof(LmkType));
+
+	// Set the fields aright.
+	type->id = code;
+	type->length = length;
+	type->name = alias;
+
+	// Return this type.
+	return type;
+}
+
 char* lmk_typeOf(uint64_t id) {
-	if(typeTable->length > typeTable->capacity) {
+	if($typeTable->length > $typeTable->capacity) {
 		lmk_runtime_panic("Type table overflow!!!");
 	}
 
-	return typeTable->types[id].name;
+	return $typeTable->types[id].name;
 }

@@ -57,7 +57,7 @@ typedef void(*lmk_destructor)(void*);
 #define $initInstance(type, code)	if(is_undefined(this)) {\
 										type $instance = (type){0};\
 										$instance.$type = code;\
-										$instance.$id = objectCount++;\
+										$instance.$id = $objectCount++;\
 										$instance.$magic = LMK_OBJ_MAGIC;\
 										$instance.$reserved0 = LMK_OBJ_RESV1;\
 										$instance.$reserved1 = LMK_OBJ_RESV2;\
@@ -118,8 +118,8 @@ typedef struct __LMK_ALLOC_TABLE {
  * @brief The list of all types found at compile time and the way the Landmark runtime keeps track of the type
  * of an object at runtime.
  */
-extern lmk_TypeTable* typeTable;
-extern int objectCount;
+extern lmk_TypeTable* $typeTable;
+extern int $objectCount;
 extern LmkAllocMeta* $__allocTracker;
 
 /**
@@ -134,8 +134,9 @@ LmkAllocMeta* lmk_alloc_new();
 
 // For managing the type table.
 lmk_TypeTable* lmk_table_init(uint64_t capacity);
-void lmk_table_set(lmk_TypeTable* table, int position, LmkType type);
+void lmk_table_set(lmk_TypeTable* table, int position, LmkType* type);
 void lmk_table_deallocate(lmk_TypeTable* table);
+LmkType* lmk_type_init(const char* alias, int length, int code);
 
 // For managing memory kind of.
 void* lmk_chunk_alloc(int size);
