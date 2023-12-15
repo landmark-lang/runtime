@@ -42,6 +42,7 @@ typedef void(*lmk_destructor)(void*);
 							uint16_t $reserved1;\
 							uint16_t $refs;\
 							uintptr_t $id;\
+							uint8_t $persistent;\
 							uintptr_t $size;
 
 /**
@@ -104,6 +105,7 @@ typedef struct {
 	uint16_t $reserved1;
 	uint16_t $refs;
 	uintptr_t $id;
+	uint8_t $persistent;
 	uintptr_t $size;
 }	lmk_Droppable;
 
