@@ -3,11 +3,16 @@
 
 #include "alloc.h"
 
+static inline uint8_t lmk_alloc_magicMatch(uintptr_t addr) {
+	lmk_Droppable* found = (lmk_Droppable*) addr;
+	return found->$magic0 != LMK_OBJ_MAGIC0 && found->$magic1 != LMK_OBJ_MAGIC1 && found->$magic2 != LMK_OBJ_MAGIC2;
+}
+
 LmkAllocMeta* lmk_alloc_new() {
 	LmkAllocMeta* meta = calloc(1, sizeof(LmkAllocMeta));
-	meta->capacity = 1024;
+	meta->capacity = 32;
 	meta->length = 0;
-	meta->values = calloc(1024, sizeof(uintptr_t));
+	meta->values = calloc(32, sizeof(uintptr_t));
 	return meta;
 }
 
@@ -17,7 +22,7 @@ uintptr_t lmk_alloc_get(uintptr_t addr) {
 	}
 
 	//? If this was not allocated by the Landmark runtime or has been corrupted...
-	if(((lmk_Droppable*)addr)->$magic != LMK_OBJ_MAGIC) {
+	if(!lmk_alloc_magicMatch(addr)) {
 		return 0; // We cannot remote it.
 	}
 
@@ -47,7 +52,7 @@ void lmk_alloc_push(uintptr_t addr) {
 	}
 
 	// Set this right.
-	*($__allocTracker->values + ($__allocTracker->length++ * sizeof(uintptr_t))) = addr;
+	$__allocTracker->values[$__allocTracker->length++] = addr;
 }
 
 uint8_t lmk_alloc_remove(uintptr_t addr) {
@@ -56,17 +61,17 @@ uint8_t lmk_alloc_remove(uintptr_t addr) {
 	}
 
 	//? If this was not allocated by the Landmark runtime or has been corrupted...
-	if(((lmk_Droppable*)addr)->$magic != LMK_OBJ_MAGIC) {
+	if(!lmk_alloc_magicMatch(addr)) {
 		return false; // We cannot remote it.
 	}
 
 	//? We check each address that we have saved.
 	for(int i = 0; i < $__allocTracker->length; i++) {
-		uintptr_t value = *($__allocTracker->values + (i * sizeof(uintptr_t)));
+		uintptr_t value = $__allocTracker->values[i];
 
 		if(value == addr) {
 			// Use pointer arithmetic to clear this out.
-			*($__allocTracker->values + (i * sizeof(uintptr_t))) = 0;
+			$__allocTracker->values[i] = 0;
 			return true;
 		}
 	}

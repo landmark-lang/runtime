@@ -7,8 +7,6 @@ int $objectCount = 0;
 LmkLifetime* $__static;
 LmkAllocMeta* $__allocTracker = null;
 
-// The functions for lifetimes first.
-
 LmkLifetime* lmk_lifetime_init() {
 	LmkLifetime* lifetime = (LmkLifetime*) calloc(1, sizeof(LmkLifetime));
 	lifetime->start = $__allocTracker->length;
@@ -21,10 +19,20 @@ void lmk_lifetime_deallocate(LmkLifetime* lifetime) {
 	}
 
 	for(int i = lifetime->start; i < $__allocTracker->length; i++) {
+		uintptr_t address = $__allocTracker->values[i];
 		lmk_Droppable* found =  (lmk_Droppable*) $__allocTracker->values[i];
 
 		// If this is not undefined.
-		if(is_not_undefined(found)) {
+		if(address != 0) {
+			//? If this does not have the right magic number...
+			if(found->$magic0 != LMK_OBJ_MAGIC0 
+				&& found->$magic1 != LMK_OBJ_MAGIC1 
+				&& found->$magic2 != LMK_OBJ_MAGIC2) {
+				//* Remember to remove the tracking information from this one.
+				$__allocTracker->values[i] = 0;
+				continue;
+			}
+
 			//? If this had no more references...
 			if(found->$refs > 0) {
 				--(found->$refs); // Decrement the reference count.
@@ -38,7 +46,12 @@ void lmk_lifetime_deallocate(LmkLifetime* lifetime) {
 				}
 
 				//* Afterwards drop it.
-				free(found);
+				if(found->$persistent) {
+					free(found);
+				}
+
+				//* Remember to remove the tracking information from this one.
+				$__allocTracker->values[i] = 0;
 			}
 		}
 	}

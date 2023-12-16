@@ -1,7 +1,8 @@
 #include <lmk/const.h>
 #include <string.h>
 #include <stdlib.h>
-#include <stdio.h>
+
+lmk_TypeTable* $typeTable = null;
 
 lmk_TypeTable* lmk_table_init(uint64_t capacity) {
 	lmk_TypeTable* table = malloc(sizeof(lmk_TypeTable));
@@ -13,7 +14,7 @@ lmk_TypeTable* lmk_table_init(uint64_t capacity) {
 
 void lmk_table_set(lmk_TypeTable* table, int position, LmkType* type) {
 	if(position > table->capacity) {
-		printf("Type table overflow!!!\n");
+		lmk_runtime_panic("Unable to proceed");
 		return;
 	}
 
@@ -27,7 +28,7 @@ void lmk_table_deallocate(lmk_TypeTable* table) {
 }
 
 LmkType* lmk_type_init(const char* alias, int length, int code) {
-	LmkType* type = (LmkType*)lmk_chunk_alloc(sizeof(LmkType));
+	LmkType* type = (LmkType*)malloc(sizeof(LmkType));
 
 	// Set the fields aright.
 	type->id = code;

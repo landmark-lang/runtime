@@ -1,27 +1,29 @@
 #include <lmk/const.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "alloc.h"
 
-void* lmk_chunk_alloc(int size) {
-	if(is_undefined($__allocTracker)) {
-		$__allocTracker = lmk_alloc_new();
-	}
+static int $countAllocd = 0;
 
+void* lmk_chunk_alloc(int size) {
 	// First, allocate this entire chunk of memory.
 	lmk_Droppable* chunk = calloc(1, size + sizeof(lmk_Droppable));
 	chunk->$size = size;
 	chunk->$id = $objectCount++;
 	chunk->$refs = 0;
-	chunk->$magic = LMK_OBJ_MAGIC;
+	chunk->$magic0 = LMK_OBJ_MAGIC0;
+	chunk->$magic1 = LMK_OBJ_MAGIC1;
+	chunk->$magic2 = LMK_OBJ_MAGIC2;
 	chunk->$reserved0 = LMK_OBJ_RESV1;
 	chunk->$reserved1 = LMK_OBJ_RESV2; 
+	chunk->$persistent = true; // This is persistent.
 
 	// Calculate offset
 	void* offset = ((void*) ((uintptr_t)chunk + sizeof(lmk_Droppable)));
 
 	// We add this offset to the alloc tracker.
-	lmk_alloc_push((uintptr_t)offset);
+	lmk_alloc_push((uintptr_t)chunk);
 
 	// Return what comes after that one.
 	return offset;
@@ -57,6 +59,21 @@ uint8_t lmk_ptr_getByteAt(void* ptr, int i) {
 
 void lmk_ptr_setByteAt(mut void* ptr, int i, uint8_t value) {
 
+}
+
+void* lmk_ptr_getValueAtOffset(void* ptr, int offset, int size) {
+	// Calculate the address.
+	uintptr_t address = (uintptr_t)ptr + (offset * size);
+
+	// Return the address.
+	return (void*)address;
+}
+
+void lmk_ptr_setValueAtOffset(void* ptr, int offset, int size, void* value) {
+	uintptr_t address = (uintptr_t)ptr + (offset * size);
+
+	// Return the address.
+	memcpy((void*)address, ptr, size);
 }
 
 // We just do this.

@@ -3,7 +3,9 @@
 
 #include <stdint.h>
 
-#define LMK_OBJ_MAGIC		(0xDEADFEED)
+#define LMK_OBJ_MAGIC0		(0xDE)
+#define LMK_OBJ_MAGIC1 		(0xAD)
+#define LMK_OBJ_MAGIC2 		(0xFEED)
 
 #define LMK_OBJ_RESV1		(0xBABA)
 
@@ -35,7 +37,9 @@ typedef void(*lmk_destructor)(void*);
 /**
  * A macro thrown into every class in Landmark so that there would be proper execution at runtime.
  */
-#define $LmkReflection      uint32_t $magic;\
+#define $LmkReflection      uint8_t $magic0;\
+							uint8_t $magic1;\
+							uint16_t $magic2;\
 							uint16_t $reserved0;\
 							lmk_destructor $dropFn;\
 							uintptr_t $type;\
@@ -59,9 +63,12 @@ typedef void(*lmk_destructor)(void*);
 										type $instance = (type){0};\
 										$instance.$type = code;\
 										$instance.$id = $objectCount++;\
-										$instance.$magic = LMK_OBJ_MAGIC;\
+										$instance.$magic0 = LMK_OBJ_MAGIC0;\
+										$instance.$magic1 = LMK_OBJ_MAGIC1;\
+										$instance.$magic2 = LMK_OBJ_MAGIC2;\
 										$instance.$reserved0 = LMK_OBJ_RESV1;\
 										$instance.$reserved1 = LMK_OBJ_RESV2;\
+										$instance.$persistent = false;\
 										this = &$instance;\
 									}
 
@@ -98,7 +105,9 @@ typedef struct __lmk_TypeTable {
 }	lmk_TypeTable;
 
 typedef struct {
-	uint32_t $magic;
+	uint8_t $magic0;
+	uint8_t $magic1;
+	uint16_t $magic2;
 	uint16_t $reserved0;
 	lmk_destructor $dropFn;
 	uintptr_t $type;

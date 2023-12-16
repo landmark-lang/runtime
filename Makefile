@@ -29,7 +29,7 @@ SRCS = $(shell find src/ -maxdepth 4 -type f -regex ".*\.c")
 OBJS = $(SRCS:.c=.o)
 
 # The final library is as follows.
-MAIN = ../bin/librt_lmk.$(TARGET).a
+MAIN = ../util/lmk_rt/librt_lmk.$(TARGET).a
 
 #
 # The following part of the makefile is generic; it can be used to 
