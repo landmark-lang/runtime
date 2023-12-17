@@ -4,8 +4,6 @@
 
 #include "alloc.h"
 
-static int $countAllocd = 0;
-
 void* lmk_chunk_alloc(int size) {
 	// First, allocate this entire chunk of memory.
 	lmk_Droppable* chunk = calloc(1, size + sizeof(lmk_Droppable));
@@ -41,7 +39,7 @@ void lmk_chunk_dealloc(void* chunk) {
 		if(is_not_undefined(((lmk_Droppable*)chunk)->$dropFn)) {
 			//? If this still has more references on the tow...
 			if(((lmk_Droppable*)chunk)->$refs > 0) {
-				lmk_runtime_panic("Attempted to deallocate a chunk of memory before it was completely dereferenced");
+				lmk_runtime_panic((uint8_t*)"Attempted to deallocate a chunk of memory before it was completely dereferenced");
 				return; 
 			}
 
@@ -54,11 +52,18 @@ void lmk_chunk_dealloc(void* chunk) {
 }
 
 uint8_t lmk_ptr_getByteAt(void* ptr, int i) {
-	
+	// This is fine.
+	uint8_t* value = (uint8_t*)ptr;
+
+	// Return this and some stop-gap.
+	return *(value + i);
 }
 
 void lmk_ptr_setByteAt(mut void* ptr, int i, uint8_t value) {
+	uint8_t* used = (uint8_t*)ptr;
 
+	// Take this out as is.
+	*(used + i) = value;
 }
 
 void* lmk_ptr_getValueAtOffset(void* ptr, int offset, int size) {
