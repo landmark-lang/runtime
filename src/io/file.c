@@ -11,7 +11,7 @@ int lmk_open(uint8_t* path, int flags, int permissions) {
 }
 
 int lmk_close(int __fd) {
-	close(__fd);
+	return close(__fd);
 }
 
 void lmk_write(int __fd, void* buffer, uint64_t length) {
