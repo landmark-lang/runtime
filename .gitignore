@@ -50,3 +50,18 @@ modules.order
 Module.symvers
 Mkfile.old
 dkms.conf
+
+# will have compiled files and executables
+**/*.o
+
+# Anything that has been built in the SDK to test, should be ignored.
+bin/
+
+# Any core dumps
+**/vgcore.**
+
+# Anything that was generated during the compilation of the Landmark executable.
+**/*.0.lmia
+
+# Do not track the test executables
+*_test

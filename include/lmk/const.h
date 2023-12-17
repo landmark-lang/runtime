@@ -67,6 +67,7 @@ typedef void(*lmk_destructor)(void*);
 										$instance.$magic1 = LMK_OBJ_MAGIC1;\
 										$instance.$magic2 = LMK_OBJ_MAGIC2;\
 										$instance.$reserved0 = LMK_OBJ_RESV1;\
+										$instance.$dropFn = null;\
 										$instance.$reserved1 = LMK_OBJ_RESV2;\
 										$instance.$persistent = false;\
 										this = &$instance;\
@@ -116,10 +117,10 @@ typedef struct {
 	uintptr_t $id;
 	uint8_t $persistent;
 	uintptr_t $size;
-}	lmk_Droppable;
+} __attribute__((packed)) lmk_Droppable;
 
 typedef struct __LMK_ALLOC_TABLE {
-	uintptr_t* values;
+	lmk_Droppable** values;
 	uint64_t capacity;
 	uint64_t length;
 }	LmkAllocMeta;
@@ -169,5 +170,6 @@ void* lmk_checkValidPointer(uint64_t address);
 // For retrieving the type of a variable at runtime.
 char* lmk_typeOf(uint64_t id);
 void lmk_runtime_panic(uint8_t* error);
+uint8_t lmk_alloc_magicMatch(void* addr);
 
 #endif // __std_lmk_runtime

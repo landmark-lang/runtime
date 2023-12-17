@@ -11,7 +11,7 @@ TARGET_WINDOWS=x86_64-windows
 TARGET_LINUX=x86_64-linux-musl
 
 # define any compile-time flags
-CFLAGS = -Wall -g
+CFLAGS = -Wall -g -pthread
 
 # define any directories containing header files other than /usr/include
 INCLUDES = -I/usr/local/include -I./include
@@ -38,11 +38,9 @@ MAIN = ../util/lmk_rt/librt_lmk.$(TARGET).a
 ifeq ($(BUILD),debug)
 # Debug
 CFLAGS += -DNDEBUG -D_GLIBCXX_DEBUG
-LDFLAGS += -s
 else
 # Release mode
 CFLAGS += -O3
-LDFLAGS +=
 endif
 
 .PHONY: depend clean clear win_amd64_d linux_amd64_d win_amd64 linux_amd64
@@ -57,7 +55,7 @@ $(MAIN): $(OBJS)
 	$(CC) $(CFLAGS) $(INCLUDES) -c $<  -o $@ --target=$(TARGET)
 
 clean:
-	$(RM) $(OBJS) **~ vgcore.* perf.data* ../**/main.lib ../**/*.pdb
+	$(RM) $(OBJS) **~ vgcore.* perf.data* ../**/main.lib ../**/*.pdb *_test
 
 clear:
 	clear

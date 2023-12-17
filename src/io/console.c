@@ -143,7 +143,7 @@ void lmk_print_exec(void* buffer, uint64_t length, uint8_t newline) {
 
 	//? If this is writing to the console...
 	if(lmk_stdexec == LMK_STDEXEC)
-		write(lmk_stdexec, "✅  \e[32mFinished: ", 23);
+		write(lmk_stdexec, "✅  \e[32mFinished: ", 20);
 
 	// Write the actual contents here.
 	write(lmk_stdexec, buffer, length);

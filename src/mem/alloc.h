@@ -3,8 +3,8 @@
 
 #include <lmk/const.h>
 
-uintptr_t lmk_alloc_get(uintptr_t addr);
-void lmk_alloc_push(uintptr_t addr);
-uint8_t lmk_alloc_remove(uintptr_t addr);
+void* lmk_alloc_get(void* addr);
+void lmk_alloc_push(void* addr);
+uint8_t lmk_alloc_remove(void* addr);
 
 #endif // __std__runtime__lmk__alloc
