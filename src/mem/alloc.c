@@ -9,9 +9,9 @@ static inline void lmk_dumpDroppable(lmk_Droppable* found) {
 	printf("Reference: %p\n", found);
 	printf("Signature: %X%X%X\n", found->$magic0, found->$magic1, found->$magic2);
 	printf("r0: %d\nDrop Function: %p\n", found->$reserved0, found->$dropFn);
-	printf("Type: %d\nr1: %d\n", found->$type, found->$reserved1);
-	printf("References: %d\nID: %u\n", found->$refs, found->$id);
-	printf("Heap: %s\nSize: %d\n", found->$persistent ? "true" : "false", found->$size);
+	printf("Type: %lu\nr1: %d\n", found->$type, found->$reserved1);
+	printf("References: %d\nID: %lu\n", found->$refs, found->$id);
+	printf("Heap: %s\nSize: %lu\n", found->$persistent ? "true" : "false", found->$size);
 }
 
 uint8_t lmk_alloc_magicMatch(void* addr) {
@@ -84,18 +84,26 @@ void lmk_ptr_setByteAt(mut void* ptr, int i, uint8_t value) {
 	*(used + i) = value;
 }
 
-void* lmk_ptr_getValueAtOffset(void* ptr, int offset, int size) {
-	// First, we look for the right offset.
-	lmk_Droppable* found = ptr - sizeof(lmk_Droppable);
+void* lmk_ptr_getValueAtOffset(void* ptr, int offset, int size, uint8_t unsafe) {
+	lmk_Droppable* found = (void*)((uintptr_t)ptr - sizeof(lmk_Droppable));
+
+	// If this is unsafe...
+	if(unsafe) {} // We might want to keep watch or something.
 
 	//? If this was not allocated by the Landmark runtime...
-	if(!lmk_alloc_magicMatch(found)) {
+	else if(!lmk_alloc_magicMatch(found)) {
+		// First, we look for the right offset.
 		char buffer[512];
 		lmk_dumpDroppable(found);		
-		snprintf(buffer, 512, "Cause: %p\nAttempted to write to a pointer that was not allocated with the Landmark runtime.", ptr);
+		snprintf(buffer, 512, "Cause: %p\nAttempted to read from a pointer that was not allocated with the Landmark runtime. Unable to get any vaue from this offset.", ptr);
 		lmk_runtime_panic((uint8_t*)buffer);
 	}
-	
+
+	//? If this goes nowhere...
+	if(offset == 0) {
+		return ptr;
+	}
+
 	// Calculate the address.
 	void* address = ptr + (offset * size);
 
@@ -103,15 +111,18 @@ void* lmk_ptr_getValueAtOffset(void* ptr, int offset, int size) {
 	return address;
 }
 
-void lmk_ptr_setValueAtOffset(void* ptr, int offset, int size, void* value) {
+void lmk_ptr_setValueAtOffset(void* ptr, int offset, int size, void* value, uint8_t unsafe) {
 	// First, we look for the right offset.
 	lmk_Droppable* found = ptr - sizeof(lmk_Droppable);
 
+	//? we should probably do something here.
+	if(unsafe) {}
+
 	//? If this was not allocated by the Landmark runtime...
-	if(!lmk_alloc_magicMatch(found)) {
+	else if(!lmk_alloc_magicMatch(found)) {
 		char buffer[512];
 		lmk_dumpDroppable(found);		
-		snprintf(buffer, 512, "Cause: %p\nAttempted to write to a pointer that was not allocated with the Landmark runtime.", ptr);
+		snprintf(buffer, 512, "Cause: %p\nAttempted to write to a pointer that was not allocated with the Landmark runtime. Cannot set value at offset.", ptr);
 		lmk_runtime_panic((uint8_t*)buffer);
 	}
 
@@ -120,6 +131,22 @@ void lmk_ptr_setValueAtOffset(void* ptr, int offset, int size, void* value) {
 
 	// Copy into the address
 	memcpy(address, value, size);
+}
+
+void* lmk_ptr_readPointer(void* ptr, int offset) {
+	// Get it as a pointer to a pointer.
+	void** value = ptr;
+
+	// Get and return this.
+	return value[offset];
+}
+
+void lmk_ptr_writePointer(void* ptr, int offset, void* new) {
+	// Get it as a pointer to a pointer.
+	void** value = ptr;
+
+	// Get and return this.
+	value[offset] = new;
 }
 
 // We just do this.
@@ -190,4 +217,8 @@ void lmk_downRefs(uintptr_t ptr) {
 
 	//? If this had no more references...
 	found->$refs--; // Increase the number of references.
+}
+
+int lmk_ptrlen(uint8_t* ptr) {
+	return strlen((char*) ptr);
 }

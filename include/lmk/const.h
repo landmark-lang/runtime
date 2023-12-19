@@ -155,8 +155,8 @@ void* lmk_chunk_alloc(int size);
 void lmk_chunk_dealloc(void* chunk);
 uint8_t lmk_ptr_getByteAt(void* ptr, int i);
 void lmk_ptr_setByteAt(mut void* ptr, int i, uint8_t value);
-void* lmk_ptr_getValueAtOffset(void* ptr, int offset, int size);
-void lmk_ptr_setValueAtOffset(void* ptr, int offset, int size, void* value);
+void* lmk_ptr_getValueAtOffset(void* ptr, int offset, int size, uint8_t unsafe);
+void lmk_ptr_setValueAtOffset(void* ptr, int offset, int size, void* value, uint8_t unsafe);
 int lmk_ptr_size(void* ptr);
 
 void lmk_libc_free(void* chunk);
