@@ -27,6 +27,7 @@ void* lmk_chunk_alloc(int size) {
 	chunk->$size = size;
 	chunk->$id = $objectCount++;
 	chunk->$refs = 0;
+	chunk->$dropFn = null;
 	chunk->$magic0 = LMK_OBJ_MAGIC0;
 	chunk->$magic1 = LMK_OBJ_MAGIC1;
 	chunk->$magic2 = LMK_OBJ_MAGIC2;
@@ -74,6 +75,8 @@ void* lmk_object_alloc(int size, int type) {
 	chunk->$size = size;
 	chunk->$id = $objectCount++;
 	chunk->$refs = 0;
+	chunk->$type = type;
+	chunk->$dropFn = null;
 	chunk->$magic0 = LMK_OBJ_MAGIC0;
 	chunk->$magic1 = LMK_OBJ_MAGIC1;
 	chunk->$magic2 = LMK_OBJ_MAGIC2;

@@ -43,7 +43,7 @@ void lmk_alloc_push(void* addr) {
 	}
 
 	// This is fair enough.
-	if($__allocTracker->length + 1 >= $__allocTracker->capacity) {
+	if($__allocTracker->length >= $__allocTracker->capacity) {
 		// Create the new array.
 		$__allocTracker->capacity += 32; // Increase the number of elements therein by 32
 		lmk_Droppable** new = calloc($__allocTracker->capacity, sizeof(lmk_Droppable*));
