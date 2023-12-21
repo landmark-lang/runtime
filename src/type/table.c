@@ -38,11 +38,3 @@ LmkType* lmk_type_init(const char* alias, int length, int code) {
 	// Return this type.
 	return type;
 }
-
-char* lmk_typeOf(uint64_t id) {
-	if($typeTable->length > $typeTable->capacity) {
-		lmk_runtime_panic((uint8_t*)"Type table overflow!!!");
-	}
-
-	return $typeTable->types[id].name;
-}

@@ -153,6 +153,8 @@ LmkType* lmk_type_init(const char* alias, int length, int code);
 // For managing memory kind of.
 void* lmk_chunk_alloc(int size);
 void lmk_chunk_dealloc(void* chunk);
+void* lmk_object_alloc(int size, int type);
+void lmk_object_dealloc(void* chunk);
 uint8_t lmk_ptr_getByteAt(void* ptr, int i);
 void lmk_ptr_setByteAt(mut void* ptr, int i, uint8_t value);
 void* lmk_ptr_getValueAtOffset(void* ptr, int offset, int size, uint8_t unsafe);
@@ -168,7 +170,6 @@ void* lmk_checkValidPointer(uint64_t address);
 
 
 // For retrieving the type of a variable at runtime.
-char* lmk_typeOf(uint64_t id);
 void lmk_runtime_panic(uint8_t* error);
 uint8_t lmk_alloc_magicMatch(void* addr);
 

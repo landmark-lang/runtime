@@ -69,6 +69,50 @@ void lmk_chunk_dealloc(void* chunk) {
 	}
 }
 
+void* lmk_object_alloc(int size, int type) {
+	lmk_Droppable* chunk = calloc(1, size);
+	chunk->$size = size;
+	chunk->$id = $objectCount++;
+	chunk->$refs = 0;
+	chunk->$magic0 = LMK_OBJ_MAGIC0;
+	chunk->$magic1 = LMK_OBJ_MAGIC1;
+	chunk->$magic2 = LMK_OBJ_MAGIC2;
+	chunk->$reserved0 = LMK_OBJ_RESV1;
+	chunk->$reserved1 = LMK_OBJ_RESV2; 
+	chunk->$persistent = true; // This is persistent.
+
+	// We add this offset to the alloc tracker.
+	lmk_alloc_push(chunk);
+
+	// Return what comes after that one.
+	return (void*)chunk;
+}
+
+void lmk_object_dealloc(void* object) {
+	// First, remove this from the pool of saved memory. 
+	uint8_t removed = lmk_alloc_remove(object);
+
+	//? Second, if this was removed...
+	if(removed) {
+		// Get the full reference.
+		lmk_Droppable* full = (lmk_Droppable*)object;
+
+		//? If this still has more references on the tow...
+		if(full->$refs > 0) {
+			lmk_runtime_panic((uint8_t*)"Attempted to deallocate a chunk of memory before it was completely dereferenced");
+			return; 
+		}
+
+		//? If this has a drop function...
+		if(is_not_undefined(full->$dropFn)) {
+			full->$dropFn(object);
+		}
+
+		//? Deallocate this.
+		free(full); // Deallocate the entire reference.
+	}
+}
+
 uint8_t lmk_ptr_getByteAt(void* ptr, int i) {
 	// This is fine.
 	uint8_t* value = (uint8_t*)ptr;
