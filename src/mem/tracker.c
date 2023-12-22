@@ -22,6 +22,9 @@ void* lmk_alloc_get(void* addr) {
 		return 0; // We cannot remote it.
 	}
 
+	// Get the allocation tracker.
+	LmkAllocMeta* $__allocTracker = $__gc.allocationMap;
+
 	//? We check each address and try to match it with anything we have found.
 	for(int i = 0; i < $__allocTracker->length; i++) {
 		void* value = $__allocTracker->values[i];
@@ -34,13 +37,16 @@ void* lmk_alloc_get(void* addr) {
 	return 0;
 }
 
-void lmk_alloc_push(void* addr) {
+void lmk_alloc_push(void* addr) {	
 	//? If this was not allocated by the Landmark runtime.
 	if(!lmk_alloc_magicMatch(addr)) {
 		char buffer[512];
 		snprintf(buffer, 512, "Cause: %p\nAttempted to push a block of memory that was not allocated by the Landmark runtime to the Landmark runtime.", (void*)addr);
 		lmk_runtime_panic((uint8_t*)buffer);
 	}
+
+	// Get the allocation tracker.
+	LmkAllocMeta* $__allocTracker = $__gc.allocationMap;
 
 	// This is fair enough.
 	if($__allocTracker->length >= $__allocTracker->capacity) {
@@ -68,6 +74,9 @@ uint8_t lmk_alloc_remove(void* addr) {
 	if(!lmk_alloc_magicMatch(addr)) {
 		return false; // We cannot remote it.
 	}
+
+	// Get the allocation tracker.
+	LmkAllocMeta* $__allocTracker = $__gc.allocationMap;
 
 	//? We check each address that we have saved.
 	for(int i = 0; i < $__allocTracker->length; i++) {

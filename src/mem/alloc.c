@@ -5,13 +5,16 @@
 
 #include "alloc.h"
 
+int $objectCount = 0;
+
+
 static inline void lmk_dumpDroppable(lmk_Droppable* found) {
 	printf("Reference: %p\n", found);
 	printf("Signature: %X%X%X\n", found->$magic0, found->$magic1, found->$magic2);
-	printf("r0: %d\nDrop Function: %p\n", found->$reserved0, found->$dropFn);
-	printf("Type: %lu\nr1: %d\n", found->$type, found->$reserved1);
-	printf("References: %d\nID: %lu\n", found->$refs, found->$id);
-	printf("Heap: %s\nSize: %lu\n", found->$persistent ? "true" : "false", found->$size);
+	printf("Drop Function: %p\n", found->$dropFn);
+	printf("Type: %lu\n", found->$type);
+	printf("ID: %lu\n", found->$id);
+	printf("Size: %lu\n", found->$size);
 }
 
 uint8_t lmk_alloc_magicMatch(void* addr) {
@@ -26,14 +29,11 @@ void* lmk_chunk_alloc(int size) {
 	lmk_Droppable* chunk = calloc(size + sizeof(lmk_Droppable), 1);
 	chunk->$size = size;
 	chunk->$id = $objectCount++;
-	chunk->$refs = 0;
 	chunk->$dropFn = null;
 	chunk->$magic0 = LMK_OBJ_MAGIC0;
 	chunk->$magic1 = LMK_OBJ_MAGIC1;
 	chunk->$magic2 = LMK_OBJ_MAGIC2;
-	chunk->$reserved0 = LMK_OBJ_RESV1;
-	chunk->$reserved1 = LMK_OBJ_RESV2; 
-	chunk->$persistent = true; // This is persistent.
+	chunk->$flags = 0;
 
 	// Calculate offset
 	void* offset = (void*)((uintptr_t)chunk + sizeof(lmk_Droppable));
@@ -54,12 +54,6 @@ void lmk_chunk_dealloc(void* chunk) {
 		// Get the full reference.
 		lmk_Droppable* full = chunk - sizeof(lmk_Droppable);
 
-		//? If this still has more references on the tow...
-		if(full->$refs > 0) {
-			lmk_runtime_panic((uint8_t*)"Attempted to deallocate a chunk of memory before it was completely dereferenced");
-			return; 
-		}
-
 		//? If this has a drop function...
 		if(is_not_undefined(full->$dropFn)) {
 			full->$dropFn(chunk);
@@ -74,15 +68,11 @@ void* lmk_object_alloc(int size, int type) {
 	lmk_Droppable* chunk = calloc(1, size);
 	chunk->$size = size;
 	chunk->$id = $objectCount++;
-	chunk->$refs = 0;
-	chunk->$type = type;
 	chunk->$dropFn = null;
 	chunk->$magic0 = LMK_OBJ_MAGIC0;
 	chunk->$magic1 = LMK_OBJ_MAGIC1;
 	chunk->$magic2 = LMK_OBJ_MAGIC2;
-	chunk->$reserved0 = LMK_OBJ_RESV1;
-	chunk->$reserved1 = LMK_OBJ_RESV2; 
-	chunk->$persistent = true; // This is persistent.
+	chunk->$flags = 0;
 
 	// We add this offset to the alloc tracker.
 	lmk_alloc_push(chunk);
@@ -99,12 +89,6 @@ void lmk_object_dealloc(void* object) {
 	if(removed) {
 		// Get the full reference.
 		lmk_Droppable* full = (lmk_Droppable*)object;
-
-		//? If this still has more references on the tow...
-		if(full->$refs > 0) {
-			lmk_runtime_panic((uint8_t*)"Attempted to deallocate a chunk of memory before it was completely dereferenced");
-			return; 
-		}
 
 		//? If this has a drop function...
 		if(is_not_undefined(full->$dropFn)) {
@@ -226,10 +210,6 @@ uint64_t lmk_getReference(void* value) {
 	if(is_undefined(lmk_alloc_get(value))) {
 		return 0;
 	}
-
-	// Increase the number of references by 1.
-	((lmk_Droppable*)value)->$refs++;
-
 	// Return this address.
 	return (uint64_t)value;
 }
@@ -240,30 +220,6 @@ void* lmk_checkValidPointer(uint64_t address) {
 	}
 
 	return null;
-}
-
-void lmk_upRefs(uintptr_t ptr) {
-	lmk_Droppable* found = (lmk_Droppable*) (ptr - sizeof(lmk_Droppable));
-
-	//? If this does not have the right magic number...
-	if(!lmk_alloc_magicMatch(found)) {
-		lmk_runtime_panic((uint8_t*) "Attempted to up the count of references for a chunk of memory outside of the Landmark runtime.");
-	}
-
-	//? If this had no more references...
-	found->$refs++; // Increase the number of references.
-}
-
-void lmk_downRefs(uintptr_t ptr) {
-	lmk_Droppable* found = (lmk_Droppable*) (ptr - sizeof(lmk_Droppable));
-
-	//? If this does not have the right magic number...
-	if(!lmk_alloc_magicMatch(found)) {
-		lmk_runtime_panic((uint8_t*) "Attempted to down the count of references for a chunk of memory outside of the Landmark runtime.");
-	}
-
-	//? If this had no more references...
-	found->$refs--; // Increase the number of references.
 }
 
 int lmk_ptrlen(uint8_t* ptr) {

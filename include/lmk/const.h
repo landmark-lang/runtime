@@ -7,10 +7,6 @@
 #define LMK_OBJ_MAGIC1 		(0xAD)
 #define LMK_OBJ_MAGIC2 		(0xFEED)
 
-#define LMK_OBJ_RESV1		(0xBABA)
-
-#define LMK_OBJ_RESV2		(0xFFFF)
-
 #define null                ((void*)0)
 
 #define undefined           null
@@ -40,14 +36,11 @@ typedef void(*lmk_destructor)(void*);
 #define $LmkReflection      uint8_t $magic0;\
 							uint8_t $magic1;\
 							uint16_t $magic2;\
-							uint16_t $reserved0;\
+							uint32_t $flags;\
 							lmk_destructor $dropFn;\
 							uintptr_t $type;\
-							uint16_t $reserved1;\
-							uint16_t $refs;\
 							uintptr_t $id;\
-							uint8_t $persistent;\
-							uintptr_t $size;
+							uintptr_t $size;\
 
 /**
  * @brief Shorthand macro used to create a new lifetime for all reference types within a function body. This is 
@@ -66,34 +59,16 @@ typedef void(*lmk_destructor)(void*);
 										$instance.$magic0 = LMK_OBJ_MAGIC0;\
 										$instance.$magic1 = LMK_OBJ_MAGIC1;\
 										$instance.$magic2 = LMK_OBJ_MAGIC2;\
-										$instance.$reserved0 = LMK_OBJ_RESV1;\
+										$instance.$flags = 0;\
 										$instance.$dropFn = null;\
-										$instance.$reserved1 = LMK_OBJ_RESV2;\
-										$instance.$persistent = false;\
 										this = &$instance;\
 									}
-
-/**
- * Shorthand macro used to deallocate the lifetime in this specific scope. This is usually used to clean up all memory
- * used inside of a function after the function has been finished.
- */
-#define $destroy_Lifetime   lmk_lifetime_deallocate($lifetime)
-
-/**
- * Shorthand macro used to d
- */
-#define $delete(object)     lmk_object_remove($lifetime);
 
 typedef struct __lmk_TypeInfo {
 	char* name;
 	int length;
 	uint64_t id;
 }	LmkType;
-
-typedef struct lmk_ObjectLifetime {
-	/// @brief The base of our allocation tracker where this particular lifetime starts in the allocation tracker.
-    int64_t start;
-}	LmkLifetime;
 
 /**
  * @since 0.0.1
@@ -109,21 +84,38 @@ typedef struct {
 	uint8_t $magic0;
 	uint8_t $magic1;
 	uint16_t $magic2;
-	uint16_t $reserved0;
+	uint32_t $flags;
 	lmk_destructor $dropFn;
 	uintptr_t $type;
-	uint16_t $reserved1;
-	uint16_t $refs;
 	uintptr_t $id;
-	uint8_t $persistent;
 	uintptr_t $size;
-} __attribute__((packed)) lmk_Droppable;
+}	lmk_Droppable;
 
 typedef struct __LMK_ALLOC_TABLE {
 	lmk_Droppable** values;
 	uint64_t capacity;
 	uint64_t length;
 }	LmkAllocMeta;
+
+typedef struct __LMK_GARBAGE_COLLECTOR {
+	/// A map of all allocations performed on the heap through the Landmark runtime.
+	LmkAllocMeta* allocationMap;
+
+	/// This is the region of memory where our app starts to scan for garbage from.
+	void* stackBase;
+
+	/// @brief Did we temporarly disable garbage collection?
+	uint8_t paused;
+
+	/// The sheer amount of memory that we have allocated.
+	uintptr_t used;
+
+	/// The amount of time we have spent triggering garbage collections.
+	uintptr_t timeUtilized;
+
+	/// The timestamp of when we started this app. 
+	uintptr_t start;
+}	LmkGC;
 
 /**
  * @since 0.0.1
@@ -132,17 +124,12 @@ typedef struct __LMK_ALLOC_TABLE {
  */
 extern lmk_TypeTable* $typeTable;
 extern int $objectCount;
-extern LmkAllocMeta* $__allocTracker;
+extern LmkGC $__gc;
 
-/**
- * @brief The static lifetime that generally means that this lives forever.
- */
-extern LmkLifetime* $__static;
-
-// For managing lifetimes.
-LmkLifetime* lmk_lifetime_init();
-void lmk_lifetime_deallocate(LmkLifetime* lifetime);
+// For managing memory and lifetimes.
 LmkAllocMeta* lmk_alloc_new();
+void lmk_gc_init(LmkGC* gc, void* bp);
+void lmk_gc_destroy(LmkGC* gc);
 
 // For managing the type table.
 lmk_TypeTable* lmk_table_init(uint64_t capacity);
@@ -161,9 +148,11 @@ void* lmk_ptr_getValueAtOffset(void* ptr, int offset, int size, uint8_t unsafe);
 void lmk_ptr_setValueAtOffset(void* ptr, int offset, int size, void* value, uint8_t unsafe);
 int lmk_ptr_size(void* ptr);
 
+// For managing memor wthout an kind of tracking overhead.
 void lmk_libc_free(void* chunk);
 void* lmk_libc_malloc(uint32_t size);
 
+// For reading memory.
 uint8_t* lmk_getRawOf(void* value);
 uint64_t lmk_getReference(void* value);
 void* lmk_checkValidPointer(uint64_t address);
