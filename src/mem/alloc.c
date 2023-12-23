@@ -172,6 +172,27 @@ void lmk_ptr_setValueAtOffset(void* ptr, int offset, int size, void* value, uint
 	memcpy(address, value, size);
 }
 
+void lmk_ptr_copyChunk(void* ptr, int offset, int size, void* value, uint8_t unsafe) {
+	lmk_Droppable* found = ptr - sizeof(lmk_Droppable);
+
+	//? we should probably do something here.
+	if(unsafe) {}
+
+	//? If this was not allocated by the Landmark runtime...
+	else if(!lmk_alloc_magicMatch(found)) {
+		char buffer[512];
+		lmk_dumpDroppable(found);		
+		snprintf(buffer, 512, "Cause: %p\nAttempted to write to a pointer that was not allocated with the Landmark runtime. Cannot set value at offset.", ptr);
+		lmk_runtime_panic((uint8_t*)buffer);
+	}
+
+	// Overwrite the contents of this address
+	void* address = value + offset;
+
+	// Copy into the address
+	memcpy(ptr, address, size);
+}
+
 void* lmk_ptr_readPointer(void* ptr, int offset) {
 	// Get it as a pointer to a pointer.
 	void** value = ptr;
