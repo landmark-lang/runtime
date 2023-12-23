@@ -43,12 +43,6 @@ typedef void(*lmk_destructor)(void*);
 							uintptr_t $size;\
 
 /**
- * @brief Shorthand macro used to create a new lifetime for all reference types within a function body. This is 
- * particularly useful because I do not want to have to emit that code by hand every time.
- */
-#define $new_Lifetime       LmkLifetime* $lifetime = lmk_lifetime_init()
-
-/**
  * @brief This is used in constructors to kind of bind something to the 'this' pointer in the case that the 
  * 'this' pointer is not something predefined.
  */
@@ -89,7 +83,7 @@ typedef struct {
 	uintptr_t $type;
 	uintptr_t $id;
 	uintptr_t $size;
-}	lmk_Droppable;
+} __attribute__((packed)) lmk_Droppable;
 
 typedef struct __LMK_ALLOC_TABLE {
 	lmk_Droppable** values;

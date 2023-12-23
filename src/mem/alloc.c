@@ -46,6 +46,10 @@ void* lmk_chunk_alloc(int size) {
 }
 
 void lmk_chunk_dealloc(void* chunk) {
+	if(is_undefined(chunk)) {
+		return;
+	}
+
 	// First, remove this from the pool of saved memory. 
 	uint8_t removed = lmk_alloc_remove(chunk - sizeof(lmk_Droppable));
 
@@ -81,7 +85,11 @@ void* lmk_object_alloc(int size, int type) {
 	return (void*)chunk;
 }
 
-void lmk_object_dealloc(void* object) {
+void lmk_object_dealloc(void* object) {	
+	if(is_undefined(object)) {
+		return;
+	}
+	
 	// First, remove this from the pool of saved memory. 
 	uint8_t removed = lmk_alloc_remove(object);
 
