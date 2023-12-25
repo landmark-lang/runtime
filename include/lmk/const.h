@@ -47,15 +47,7 @@ typedef void(*lmk_destructor)(void*);
  * 'this' pointer is not something predefined.
  */
 #define $initInstance(type, code)	if(is_undefined(this)) {\
-										type $instance = (type){0};\
-										$instance.$type = code;\
-										$instance.$id = $objectCount++;\
-										$instance.$magic0 = LMK_OBJ_MAGIC0;\
-										$instance.$magic1 = LMK_OBJ_MAGIC1;\
-										$instance.$magic2 = LMK_OBJ_MAGIC2;\
-										$instance.$flags = 0;\
-										$instance.$dropFn = null;\
-										this = &$instance;\
+										this = lmk_object_alloc(sizeof(type), code);\
 									}
 
 typedef struct __lmk_TypeInfo {
