@@ -38,6 +38,7 @@ typedef void(*lmk_destructor)(void*);
 							uint16_t $magic2;\
 							uint32_t $flags;\
 							lmk_destructor $dropFn;\
+							void* $this;\
 							uintptr_t $type;\
 							uintptr_t $id;\
 							uintptr_t $size;\
@@ -72,6 +73,7 @@ typedef struct {
 	uint16_t $magic2;
 	uint32_t $flags;
 	lmk_destructor $dropFn;
+	void* $this;
 	uintptr_t $type;
 	uintptr_t $id;
 	uintptr_t $size;

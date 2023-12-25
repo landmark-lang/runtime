@@ -33,6 +33,7 @@ void* lmk_chunk_alloc(int size) {
 	chunk->$magic0 = LMK_OBJ_MAGIC0;
 	chunk->$magic1 = LMK_OBJ_MAGIC1;
 	chunk->$magic2 = LMK_OBJ_MAGIC2;
+	chunk->$this = chunk;
 	chunk->$flags = 0;
 
 	// Calculate offset
@@ -73,6 +74,7 @@ void* lmk_object_alloc(int size, int type) {
 	chunk->$size = size;
 	chunk->$id = $objectCount++;
 	chunk->$dropFn = null;
+	chunk->$this = chunk;
 	chunk->$magic0 = LMK_OBJ_MAGIC0;
 	chunk->$magic1 = LMK_OBJ_MAGIC1;
 	chunk->$magic2 = LMK_OBJ_MAGIC2;
