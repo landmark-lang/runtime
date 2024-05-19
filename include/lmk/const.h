@@ -8,40 +8,19 @@
 #define LMK_OBJ_MAGIC2 		(0xFEED)
 
 #define null                ((void*)0)
-
 #define undefined           null
-
 #define is_undefined(p)     (p == null)
-
 #define is_not_undefined(p) (p != null)
-
 #define true                (1)
-
 #define false               (0)
-
 #define mut
-
 #define Nullable
-
 #define final
 
 /**
  * The data type used to represent destructor functions in Landmark.
  */
 typedef void(*lmk_destructor)(void*);
-
-/**
- * A macro thrown into every class in Landmark so that there would be proper execution at runtime.
- */
-#define $LmkReflection      uint8_t $magic0;\
-							uint8_t $magic1;\
-							uint16_t $magic2;\
-							uint32_t $flags;\
-							lmk_destructor $dropFn;\
-							void* $this;\
-							uintptr_t $type;\
-							uintptr_t $id;\
-							uintptr_t $size;\
 
 /**
  * @brief This is used in constructors to kind of bind something to the 'this' pointer in the case that the 
@@ -70,10 +49,9 @@ typedef struct __lmk_TypeTable {
 typedef struct {
 	uint8_t $magic0;
 	uint8_t $magic1;
-	uint16_t $magic2;
-	uint32_t $flags;
-	lmk_destructor $dropFn;
 	void* $this;
+	uint16_t $magic2;
+	void* $root;
 	uintptr_t $type;
 	uintptr_t $id;
 	uintptr_t $size;
@@ -84,26 +62,6 @@ typedef struct __LMK_ALLOC_TABLE {
 	uint64_t capacity;
 	uint64_t length;
 }	LmkAllocMeta;
-
-typedef struct __LMK_GARBAGE_COLLECTOR {
-	/// A map of all allocations performed on the heap through the Landmark runtime.
-	LmkAllocMeta* allocationMap;
-
-	/// This is the region of memory where our app starts to scan for garbage from.
-	void* stackBase;
-
-	/// @brief Did we temporarly disable garbage collection?
-	uint8_t paused;
-
-	/// The sheer amount of memory that we have allocated.
-	uintptr_t used;
-
-	/// The amount of time we have spent triggering garbage collections.
-	uintptr_t timeUtilized;
-
-	/// The timestamp of when we started this app. 
-	uintptr_t start;
-}	LmkGC;
 
 /**
  * @since 0.0.1
@@ -116,8 +74,6 @@ extern LmkGC $__gc;
 
 // For managing memory and lifetimes.
 LmkAllocMeta* lmk_alloc_new();
-void lmk_gc_init(LmkGC* gc, void* bp);
-void lmk_gc_destroy(LmkGC* gc);
 
 // For managing the type table.
 lmk_TypeTable* lmk_table_init(uint64_t capacity);
