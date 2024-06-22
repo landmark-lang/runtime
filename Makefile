@@ -14,13 +14,13 @@ TARGET_LINUX=x86_64-linux
 CFLAGS = -Wall -g -pthread
 
 # define any directories containing header files other than /usr/include
-INCLUDES = -I/usr/local/include -I./include
+INCLUDES = -I/usr/local/include/ -I./include/
 
 # define library paths in addition to /usr/lib
-LFLAGS = -L/usr/lib  -L./lib
+LFLAGS = -L./lib/${TARGET} # -L/usr/local/lib 
 
 # define any libraries to link into executable:
-LIBS = -luv
+LIBS = -luv_stat
 
 # define the C source files
 SRCS = $(shell find src/ -maxdepth 4 -type f -regex ".*\.c")
@@ -29,7 +29,7 @@ SRCS = $(shell find src/ -maxdepth 4 -type f -regex ".*\.c")
 OBJS = $(SRCS:.c=.o)
 
 # The final library is as follows.
-MAIN = ../util/lmk_rt/librt_lmk.$(TARGET).a
+MAIN = ./build/librtlmk.$(TARGET).a
 
 #
 # The following part of the makefile is generic; it can be used to 
@@ -50,9 +50,10 @@ all:    $(MAIN)
 
 $(MAIN): $(OBJS) 
 	$(AR) rs $@ $^
+	$(CC) -o test $(OBJS)
 
 .c.o:
-	$(CC) $(CFLAGS) $(INCLUDES) -c $<  -o $@ --target=$(TARGET)
+	$(CC) $(CFLAGS) $(INCLUDES) $(LFLAGS) $(LIBS) -c $<  -o $@ --target=$(TARGET)
 
 clean:
 	$(RM) $(OBJS) **~ vgcore.* perf.data* ../**/main.lib ../**/*.pdb *_test
