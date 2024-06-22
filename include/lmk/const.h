@@ -70,7 +70,6 @@ typedef struct __LMK_ALLOC_TABLE {
  */
 extern lmk_TypeTable* $typeTable;
 extern int $objectCount;
-extern LmkGC $__gc;
 
 // For managing memory and lifetimes.
 LmkAllocMeta* lmk_alloc_new();
