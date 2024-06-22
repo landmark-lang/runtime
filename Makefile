@@ -8,7 +8,7 @@ AR = zig ar
 TARGET_WINDOWS=x86_64-windows
 
 # The Linux target
-TARGET_LINUX=x86_64-linux-musl
+TARGET_LINUX=x86_64-linux
 
 # define any compile-time flags
 CFLAGS = -Wall -g -pthread
@@ -20,7 +20,7 @@ INCLUDES = -I/usr/local/include -I./include
 LFLAGS = -L/usr/lib  -L./lib
 
 # define any libraries to link into executable:
-LIBS = 
+LIBS = -luv
 
 # define the C source files
 SRCS = $(shell find src/ -maxdepth 4 -type f -regex ".*\.c")
@@ -64,12 +64,12 @@ win_amd64_d:
 	make TARGET=x86_64-windows BUILD=debug
 
 linux_amd64_d:
-	make TARGET=x86_64-linux-musl BUILD=debug
+	make TARGET=x86_64-linux BUILD=debug
 
 win_amd64:
 	make TARGET=x86_64-windows BUILD=release
 
 linux_amd64:
-	make TARGET=x86_64-linux-musl BUILD=release
+	make TARGET=x86_64-linux BUILD=release
 
 # DO NOT DELETE THIS LINE -- make depend needs it
