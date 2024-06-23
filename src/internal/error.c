@@ -4,6 +4,7 @@
 
 void lmk_runtime_panic(void* isolate, uint8_t* data, size_t size) {
     char buffer[size + 1];
+    memset(buffer, 0, size + 1);
     memcpy(buffer, data, size);
     fprintf(stderr, "[\x1b[31mLmk.Runtime\x1b[0m] %s\n", buffer);
 
@@ -14,5 +15,7 @@ void lmk_runtime_panic(void* isolate, uint8_t* data, size_t size) {
 
         //? Now busy loop until we can close it.
         while (uv_loop_close(isolate));
+
+        //? We want to probably clap back into a given context of execution.
     }
 }

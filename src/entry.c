@@ -20,7 +20,7 @@ lmk_Lifetime* __static = null;
 int main(int argc, char** argv) {
     // First, setup the program arguments and all other variables that might be used in this function and during the
     // ENTIRE lifetime of the application.
-    __static = lmk_lifetime_new(false);
+    __static = lmk_lifetime_new(true);
     $typeTable = __lmk_chunk_alloc(sizeof(lmk_TypeTable));
     uv_replace_allocator(&__lmk_chunk_alloc, &__lmk_chunk_realloc, &__lmk_chunk_calloc, &__lmk_chunk_dealloc);
     char** args = uv_setup_args(argc, argv);

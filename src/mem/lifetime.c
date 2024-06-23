@@ -1,8 +1,40 @@
 #include <lmk/const.h>
 #include <stdlib.h>
+#include <strings.h>
+
+static size_t arenaSize = -1;
+
+static size_t getArenaSize() {
+    size_t length = 512;
+    char* buffer = lmk_libc_malloc(length);
+    char* unused;
+
+    //? The default value is this good one.
+    size_t value = LMK_ARENA_CAPACITY;
+    int result = uv_os_getenv("LMK_ARENA_SIZE", buffer, &length);
+
+    //? If this was fine...
+    if (!result) {
+        value = strtoul(buffer, &unused, 10);
+
+        //? If this is less than 1024...
+        if (value < 1024) {
+            value = LMK_ARENA_CAPACITY;
+        }
+    }
+
+    //? We just move on.
+    lmk_libc_free(buffer);
+    return value;
+}
 
 lmk_Lifetime* lmk_lifetime_new(uint8_t isArena) {
-    // TODO: There would be a need to manually allocate a chunk for this lifetime so that the lmk_Lifetime type can be correctly mapped during runtime.
+    //? If the arena size is still unknown....
+    if (arenaSize == -1) {
+        arenaSize = getArenaSize();
+    }
+
+    //? Now, create the lifetime.
     lmk_Lifetime* lifetime = (lmk_Lifetime*)malloc(sizeof(lmk_Lifetime));
 
     // This is fair enough.
@@ -13,7 +45,12 @@ lmk_Lifetime* lmk_lifetime_new(uint8_t isArena) {
     lifetime->next = null;
     lifetime->last = null;
     lifetime->group = null;
-    lifetime->arenaAllocated = isArena;
+    lifetime->arena = null;
+
+    //? If this is arena allocated...
+    if (isArena) {
+        lifetime->arena = lmk_arena_new(arenaSize);
+    }
 
     // Return this one.
     return lifetime;
@@ -45,20 +82,26 @@ void lmk_lifetime_dealloc(lmk_Lifetime* lifetime) {
         return;
     }
 
-    // Continue.
-    lmk_Chunk* chunk = lifetime->head;
+    //? If this was not configured to use arena allocation.
+    if (is_undefined(lifetime->arena)) {
+        // Continue.
+        lmk_Chunk* chunk = lifetime->head;
 
-    //? Keep on cleaning until we meet an empty block.
-    while (is_not_undefined(chunk)) {
-        // Deallocate this one.
-        lifetime->size -= chunk->$size;
-        lifetime->length -= 1;
+        //? Keep on cleaning until we meet an empty block.
+        while (is_not_undefined(chunk)) {
+            // Deallocate this one.
+            lifetime->size -= chunk->$size;
+            lifetime->length -= 1;
 
-        //* Invoke any configured deallocator for this one.
-        lmk_mem_dealloc(chunk);
+            //* Invoke any configured deallocator for this one.
+            lmk_mem_dealloc(chunk);
 
-        // Advance.
-        chunk = chunk->next;
+            // Advance.
+            chunk = chunk->next;
+        }
+    } else {
+        lmk_arena_deallocate(lifetime->arena);
+        lifetime->arena = null;
     }
 
     // Next, we deallocate each child.
@@ -78,6 +121,11 @@ void lmk_lifetime_dealloc(lmk_Lifetime* lifetime) {
 }
 
 void lmk_lifetime_append(lmk_Lifetime* lifetime, void* address) {
+    //? If you are trying to append memory to an arena allocated lifetime...
+    if (is_not_undefined(lifetime->arena)) {
+        lmk_runtime_panic(mainIsolate, (uint8_t*)"Memory cannot be appended to a lifetime that uses the arena allocator.", 70);
+    }
+
     //! Validate the memory to ensure we made it.
     if (!lmk_alloc_validate(address)) {
         lmk_runtime_panic(mainIsolate, (uint8_t*)"Unable to add unsafe memory into a lifetime.", 44);
@@ -113,6 +161,11 @@ void lmk_lifetime_append(lmk_Lifetime* lifetime, void* address) {
 }
 
 void lmk_lifetime_remove(lmk_Lifetime* lifetime, void* address) {
+    //? If you are trying to append memory to an arena allocated lifetime...
+    if (is_not_undefined(lifetime->arena)) {
+        lmk_runtime_panic(mainIsolate, (uint8_t*)"Memory cannot be removed from a lifetime that uses the arena allocator.", 71);
+    }
+
     //! Validate the memory to ensure we made it.
     if (!lmk_alloc_validate(address)) {
         lmk_runtime_panic(mainIsolate, (uint8_t*)"Unable to remove unsafe memory from a lifetime's scope.", 55);
@@ -137,6 +190,10 @@ void lmk_lifetime_remove(lmk_Lifetime* lifetime, void* address) {
 }
 
 void lmk_lifetime_move(lmk_Lifetime* destination, void* address) {
+    if (is_not_undefined(destination->arena)) {
+        lmk_runtime_panic(mainIsolate, (uint8_t*)"Memory cannot be moved to a lifetime that uses the arena allocator.", 67);
+    }
+
     //! Validate the memory to ensure we made it.
     if (!lmk_alloc_validate(address)) {
         lmk_runtime_panic(mainIsolate, (uint8_t*)"Unable to move unsafe memory between different lifetimes.", 57);
@@ -174,7 +231,7 @@ void lmk_lifetime_move(lmk_Lifetime* destination, void* address) {
 }
 
 lmk_Chunk* lmk_mem_alloc(size_t size, int type) {
-    lmk_Chunk* mem = (lmk_Chunk*)malloc(size + sizeof(lmk_Chunk));
+    lmk_Chunk* mem = (lmk_Chunk*)lmk_libc_malloc(size + sizeof(lmk_Chunk));
 
     // Set the verification parameters we'd be using internally.
     mem->$magic0 = LMK_OBJ_MAGIC0;
@@ -208,5 +265,5 @@ void lmk_mem_dealloc(lmk_Chunk* chunk) {
     }
 
     // Let all of this go.
-    free(chunk);
+    lmk_libc_free(chunk);
 }

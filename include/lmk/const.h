@@ -12,6 +12,8 @@
 #define LMK_IO_STDOUT (1)
 #define LMK_IO_STDERR (2)
 
+#define LMK_ARENA_CAPACITY (12 * 1024)
+
 #define null (NULL)
 #define undefined null
 #define is_undefined(p) (p == null)
@@ -73,6 +75,37 @@ typedef struct __lmk_TypeTable {
 } lmk_TypeTable;
 
 /**
+ * A Landmark Arena. Basically used for arena allocations to kind of ensure that we are pooling memory into logical blocks, here and there.
+ * This should never be used directly because this is neither attached to any lifetimes so it does not get cleaned up automatically ever.
+ */
+typedef struct __lmk_Arena {
+    /**
+     * To the next region of memory.
+     */
+    struct __lmk_Arena* next;
+
+    /**
+     * To the last region of memory we have here.
+     */
+    struct __lmk_Arena* last;
+
+    /**
+     * The total amount of memory this arena can hold.
+     */
+    size_t capacity;
+
+    /**
+     * How much memory the arena has allocated.
+     */
+    size_t size;
+
+    /**
+     * The data allocated by this arena.
+     */
+    uint8_t* data;
+} lmk_Arena;
+
+/**
  * One of the more opaque and lower level types in the Landmark runtime. You would only see this when you are working with creating a memory allocator.
  * It is what the implementation agnostic memory allocation function ACTUALLY works with. It is also the foundation behind runtime reflection in Landmark
  * and how we would get (or at leas try to get) a lot of reusability in C.
@@ -131,7 +164,7 @@ typedef struct __lmk_Chunk {
      * base. Which has that onDestroy function.
      */
     lmk_destructor deallocator;
-} __attribute__((packed)) lmk_Chunk;
+} lmk_Chunk;
 
 /**
  * A structure used to internally represent a lifetime. None of the fields get exposed to the Landmark environment so this is fair game. Inside
@@ -159,11 +192,9 @@ typedef struct __lmk_Lifetime {
     size_t size;
 
     /**
-     * Was this allocated using an arena allocator? This is not used at the time I am writing this just yet.
-     * I realize that grouping allocations is one obvious optimization that can be made in Landmark when we
-     * decide to make all of the structured type references.
+     * The arena allocator that handles allocating memory for this lifetime.
      */
-    uint8_t arenaAllocated;
+    lmk_Arena* arena;
 
     /**
      * The next lifetime in this list of pointers. This property anr previous ONLY matter in scenarios where lifetimes are grouped together. A kind of
@@ -181,36 +212,6 @@ typedef struct __lmk_Lifetime {
      */
     struct __lmk_Lifetime* group;
 } lmk_Lifetime;
-
-/**
- * Arena allocation
- */
-typedef struct __lmk_Arena {
-    /**
-     * To the next region of memory.
-     */
-    struct __lmk_Arena* next;
-
-    /**
-     * To the last region of memory we have here.
-     */
-    struct __lmk_Arena* last;
-
-    /**
-     * The total amount of memory this arena can hold.
-     */
-    size_t capacity;
-
-    /**
-     * How much memory the arena has allocated.
-     */
-    size_t size;
-
-    /**
-     * The data allocated by this arena.
-     */
-    uint8_t* data;
-} lmk_Arena;
 
 /**
  * The primary event loop that is used throughout the lifetime of this program. It is the event loop that would run on the main thread.
@@ -239,12 +240,15 @@ extern int $objectCount;
 
 // For managing memory and lifetimes.
 lmk_Lifetime* lmk_lifetime_new(uint8_t isArena);
+lmk_Arena* lmk_arena_new(size_t capacity);
 void lmk_lifetime_group(lmk_Lifetime* lifetime, lmk_Lifetime* other);
 void lmk_lifetime_dealloc(lmk_Lifetime* lifetime);
 void lmk_lifetime_append(lmk_Lifetime* lifetime, void* address);
 void lmk_lifetime_remove(lmk_Lifetime* lifetime, void* address);
 void lmk_lifetime_move(lmk_Lifetime* destination, void* address);
 lmk_Chunk* lmk_mem_alloc(size_t size, int type);
+void lmk_arena_deallocate(lmk_Arena* arena);
+lmk_Chunk* lmk_arena_allocChunk(lmk_Arena* arena, size_t size, int type);
 void lmk_mem_dealloc(lmk_Chunk* chunk);
 
 // For managing the type table.
@@ -256,10 +260,11 @@ lmk_Type lmk_table_typeOf(void* addr);
 // For managing memory kind of.
 void* lmk_chunk_alloc(lmk_Lifetime* lifetime, size_t size, int type);
 void lmk_chunk_dealloc(lmk_Lifetime* lifetime, void* mem);
-
-// For managing memory without any kind of tracking overhead.
 void lmk_libc_free(unsafe void* chunk);
 void* lmk_libc_malloc(unsafe size_t size);
+void* lmk_arena_alloc(lmk_Arena* arena, size_t size, int type);
+void* lmk_arena_realloc(lmk_Arena* arena, void* mem, size_t size);
+void lmk_arena_free(lmk_Arena* arena, void* mem);
 
 // For allocating memory used by the runtime internally.
 void* __lmk_chunk_alloc(size_t size);

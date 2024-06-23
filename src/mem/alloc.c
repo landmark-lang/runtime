@@ -2,7 +2,19 @@
 #include <stdlib.h>
 
 void* lmk_chunk_alloc(lmk_Lifetime* lifetime, size_t size, int type) {
-    lmk_Chunk* chunk = lmk_mem_alloc(size, type);
+    lmk_Chunk* chunk = null;
+
+    //? If this is arena allocated...
+    if (is_undefined(lifetime->arena)) {
+        chunk = lmk_mem_alloc(size, type);
+    }
+
+    //? Since this has an arena...
+    else {
+        chunk = lmk_arena_allocChunk(lifetime->arena, size, type);
+    }
+
+    // This is fine.
     chunk->lifetime = lifetime;
 
     //? If this is the first item in the list.
@@ -49,8 +61,15 @@ void lmk_chunk_dealloc(lmk_Lifetime* lifetime, void* mem) {
     chunk->previous->next = chunk->next;
     chunk->next->previous = chunk->previous;
 
-    // Free the memory used by this chunk.
-    lmk_mem_dealloc(chunk);
+    //? Free the memory used by this chunk if it was allocated using the "linear" allocation model.
+    if (is_undefined(lifetime->arena)) {
+        lmk_mem_dealloc(chunk);
+    }
+
+    //? If this was allocated with the arena allocation strategy...
+    else {
+        lmk_arena_free(lifetime->arena, mem);
+    }
 }
 
 void lmk_libc_free(unsafe void* chunk) {
@@ -58,5 +77,5 @@ void lmk_libc_free(unsafe void* chunk) {
 }
 
 void* lmk_libc_malloc(unsafe size_t size) {
-    return malloc(size);
+    return calloc(1, size);
 }
