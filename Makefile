@@ -1,5 +1,5 @@
 # define the C compiler to use
-CC = zig cc
+CC = clang
 
 # Our archiver
 AR = zig ar
@@ -50,7 +50,7 @@ all:    $(MAIN)
 
 $(MAIN): $(OBJS) 
 	$(AR) rs $@ $^
-	$(CC) $(LFLAGS) $(LIBS) -o rt_test $(OBJS)
+	$(CC) $(OBJS) -o rt_test $(LFLAGS) $(LIBS)
 
 .c.o:
 	$(CC) $(CFLAGS) $(INCLUDES) -c $<  -o $@ --target=$(TARGET)

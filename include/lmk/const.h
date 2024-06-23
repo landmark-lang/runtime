@@ -29,6 +29,7 @@
 struct __lmk_Chunk;
 struct __lmk_TypeInfo;
 struct __lmk_Lifetime;
+struct __lmk_Arena;
 
 /**
  * @since 0.0.1
@@ -180,6 +181,36 @@ typedef struct __lmk_Lifetime {
      */
     struct __lmk_Lifetime* group;
 } lmk_Lifetime;
+
+/**
+ * Arena allocation
+ */
+typedef struct __lmk_Arena {
+    /**
+     * To the next region of memory.
+     */
+    struct __lmk_Arena* next;
+
+    /**
+     * To the last region of memory we have here.
+     */
+    struct __lmk_Arena* last;
+
+    /**
+     * The total amount of memory this arena can hold.
+     */
+    size_t capacity;
+
+    /**
+     * How much memory the arena has allocated.
+     */
+    size_t size;
+
+    /**
+     * The data allocated by this arena.
+     */
+    uint8_t* data;
+} lmk_Arena;
 
 /**
  * The primary event loop that is used throughout the lifetime of this program. It is the event loop that would run on the main thread.
