@@ -1,7 +1,7 @@
 #include <lmk/const.h>
 #include <stdlib.h>
 
-lmk_Lifetime* lmk_lifetime_new() {
+lmk_Lifetime* lmk_lifetime_new(uint8_t isArena) {
     // TODO: There would be a need to manually allocate a chunk for this lifetime so that the lmk_Lifetime type can be correctly mapped during runtime.
     lmk_Lifetime* lifetime = (lmk_Lifetime*)malloc(sizeof(lmk_Lifetime));
 
@@ -10,9 +10,33 @@ lmk_Lifetime* lmk_lifetime_new() {
     lifetime->tail = null;
     lifetime->length = 0;
     lifetime->size = 0;
+    lifetime->next = null;
+    lifetime->last = null;
+    lifetime->group = null;
+    lifetime->arenaAllocated = isArena;
 
     // Return this one.
     return lifetime;
+}
+
+void lmk_lifetime_group(lmk_Lifetime* lifetime, lmk_Lifetime* other) {
+    //? If this is not the owner of its lifetime group....
+    if (is_not_undefined(lifetime->group)) {
+        lmk_lifetime_group(lifetime->group, other);
+        return;
+    }
+
+    //? Set the group this lifetime comes from.
+    other->group = lifetime;
+
+    //? If this is the first lifetime put in the same group with this one...
+    if (is_undefined(lifetime->next)) {
+        lifetime->next = other;
+        lifetime->last = other;
+    } else {
+        lifetime->last->next = other;
+        lifetime->last = other;
+    }
 }
 
 void lmk_lifetime_dealloc(lmk_Lifetime* lifetime) {
@@ -35,6 +59,18 @@ void lmk_lifetime_dealloc(lmk_Lifetime* lifetime) {
 
         // Advance.
         chunk = chunk->next;
+    }
+
+    // Next, we deallocate each child.
+    lmk_Lifetime* child = lifetime->next;
+
+    // While child is not null...
+    while (is_not_undefined(child)) {
+        // This is fine too.
+        lmk_lifetime_dealloc(child);
+
+        // Move forward afterwards.
+        child = child->next;
     }
 
     // Deallocate the memory used by this lifetime itself.

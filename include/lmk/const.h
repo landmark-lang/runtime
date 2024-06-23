@@ -156,6 +156,29 @@ typedef struct __lmk_Lifetime {
      * How much memory has been allocated so far inside of this lifetime.
      */
     size_t size;
+
+    /**
+     * Was this allocated using an arena allocator? This is not used at the time I am writing this just yet.
+     * I realize that grouping allocations is one obvious optimization that can be made in Landmark when we
+     * decide to make all of the structured type references.
+     */
+    uint8_t arenaAllocated;
+
+    /**
+     * The next lifetime in this list of pointers. This property anr previous ONLY matter in scenarios where lifetimes are grouped together. A kind of
+     * "optimization" that must be made when a user creates his or her own lifetime.
+     */
+    struct __lmk_Lifetime* next;
+
+    /**
+     * The last lifetime in the same group with this one.
+     */
+    struct __lmk_Lifetime* last;
+
+    /**
+     * The lifetime that owns the group inside which we find this one.
+     */
+    struct __lmk_Lifetime* group;
 } lmk_Lifetime;
 
 /**
@@ -184,7 +207,8 @@ extern lmk_Lifetime* __static;
 extern int $objectCount;
 
 // For managing memory and lifetimes.
-lmk_Lifetime* lmk_lifetime_new();
+lmk_Lifetime* lmk_lifetime_new(uint8_t isArena);
+void lmk_lifetime_group(lmk_Lifetime* lifetime, lmk_Lifetime* other);
 void lmk_lifetime_dealloc(lmk_Lifetime* lifetime);
 void lmk_lifetime_append(lmk_Lifetime* lifetime, void* address);
 void lmk_lifetime_remove(lmk_Lifetime* lifetime, void* address);
