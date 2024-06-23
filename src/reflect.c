@@ -1,40 +1,58 @@
 #include <lmk/const.h>
-#include <string.h>
 #include <stdlib.h>
+#include <string.h>
 
-lmk_TypeTable* $typeTable = null;
+void lmk_table_init(size_t size) {
+    if (is_undefined($typeTable)) {
+        lmk_runtime_panic(mainIsolate, (uint8_t*)"Cannot initialize the table before memory is allocated for it.", 62);
+    }
 
-lmk_TypeTable* lmk_table_init(uint64_t capacity) {
-	lmk_TypeTable* table = malloc(sizeof(lmk_TypeTable));
-	table->capacity = capacity;
-	table->length = 0;
-	table->types = calloc(capacity, sizeof(LmkType));
-	return table;
+    $typeTable->capacity = size;
+    $typeTable->length = size;
+    $typeTable->types = __lmk_chunk_calloc(size, sizeof(lmk_Type));
 }
 
-void lmk_table_set(lmk_TypeTable* table, int position, LmkType* type) {
-	if(position > table->capacity) {
-		lmk_runtime_panic((uint8_t*)"Unable to proceed");
-		return;
-	}
+void lmk_table_set(int position, lmk_Type type) {
+    //? If the type table is empty...
+    if (position >= $typeTable->capacity) {
+        lmk_runtime_panic(mainIsolate, (uint8_t*)"Cannot write this value to the type table because it is out of bounds.", 70);
+    }
 
-	// Push this up top.
-	table->types[position] = *type;
+    // Push this up top.
+    $typeTable->types[position] = type;
 }
 
-void lmk_table_deallocate(lmk_TypeTable* table) {
-	free(table->types);
-	free(table);
+lmk_Type lmk_table_initType(const char* alias, int length, int code) {
+    lmk_Type type = {0};
+
+    // Set the fields aright.
+    type.id = code;
+    type.length = length;
+    type.name = (char*)alias;
+
+    // Return this type.
+    return type;
 }
 
-LmkType* lmk_type_init(const char* alias, int length, int code) {
-	LmkType* type = (LmkType*)malloc(sizeof(LmkType));
+lmk_Type lmk_table_typeOf(void* addr) {
+    //? If this is not safe... return something saying we know so.
+    if (!lmk_alloc_validate(addr)) {
+        return (lmk_Type){
+            .id = -1,
+            .length = 10,
+            .name = "unsafe Any",
+            .size = sizeof(char*),
+        };
+    }
 
-	// Set the fields aright.
-	type->id = code;
-	type->length = length;
-	type->name = (char*)alias;
+    // Now, since it is safe...
+    size_t typeIndex = lmk_alloc_getChunk(addr)->$type;
 
-	// Return this type.
-	return type;
+    //? Then return the type at this index.
+    if (typeIndex >= $typeTable->capacity) {
+        lmk_runtime_panic(mainIsolate, (uint8_t*)"Cannot read this value to the type table because it is out of bounds.", 69);
+    }
+
+    // Just return what we found here then.
+    return $typeTable->types[typeIndex];
 }

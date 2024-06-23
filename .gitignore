@@ -66,3 +66,4 @@ build/
 
 # Do not track the test executables
 *_test
+text

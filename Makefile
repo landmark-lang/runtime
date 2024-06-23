@@ -17,7 +17,7 @@ CFLAGS = -Wall -g -pthread
 INCLUDES = -I/usr/local/include/ -I./include/
 
 # define library paths in addition to /usr/lib
-LFLAGS = -L./lib/${TARGET} # -L/usr/local/lib 
+LFLAGS = -L./lib/${TARGET}
 
 # define any libraries to link into executable:
 LIBS = -luv_stat
@@ -50,10 +50,10 @@ all:    $(MAIN)
 
 $(MAIN): $(OBJS) 
 	$(AR) rs $@ $^
-	$(CC) -o test $(OBJS)
+	$(CC) $(LFLAGS) $(LIBS) -o rt_test $(OBJS)
 
 .c.o:
-	$(CC) $(CFLAGS) $(INCLUDES) $(LFLAGS) $(LIBS) -c $<  -o $@ --target=$(TARGET)
+	$(CC) $(CFLAGS) $(INCLUDES) -c $<  -o $@ --target=$(TARGET)
 
 clean:
 	$(RM) $(OBJS) **~ vgcore.* perf.data* ../**/main.lib ../**/*.pdb *_test
