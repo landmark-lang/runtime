@@ -50,7 +50,7 @@ void lmk_chunk_dealloc(lmk_Lifetime* lifetime, void* mem) {
 
     //! If this does not come from the lifetime you want to remove it from...
     if (chunk->lifetime != lifetime) {
-        lmk_runtime_panic(mainIsolate, (uint8_t*)"Unable to remove a reference from a lifetime which does not own it.", 67);
+        lmk_runtime_panic($mainThread, (uint8_t*)"Unable to remove a reference from a lifetime which does not own it.", 67);
     }
 
     //? While this is fine.

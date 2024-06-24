@@ -14,7 +14,7 @@ void* __lmk_chunk_realloc(void* ptr, size_t size) {
 
     //! Validate the memory to ensure we made it.
     if (!lmk_alloc_validate(ptr)) {
-        lmk_runtime_panic(mainIsolate, (uint8_t*)"Unable to reallocate memory that was created outside of the Landmark runtime using the Landmark internal helpers.", 113);
+        lmk_runtime_panic($mainThread, (uint8_t*)"Unable to reallocate memory that was created outside of the Landmark runtime using the Landmark internal helpers.", 113);
     }
 
     // Get the previous chunk of memory.
@@ -26,13 +26,24 @@ void* __lmk_chunk_realloc(void* ptr, size_t size) {
     }
 
     // Do the needful ourselves....
-    void* data = __lmk_chunk_alloc(size);
+    void* data = null;
 
-    //? If the size of this chunk is less than the previous chunk...
-    if (size < previous->$size) {
-        memcpy(data, ptr, size);
-    } else {
-        memcpy(data, ptr, previous->$size);
+    //? Then you can just drop this.
+    if (previous->lifetime->arena) {
+        data = lmk_arena_realloc(previous->lifetime->arena, ptr, size);
+    }
+
+    //? Since this was not allocated using an arena.
+    else {
+        // First, initialize this.
+        data = __lmk_chunk_alloc(size);
+
+        //? If the size of this chunk is less than the previous chunk...
+        if (size < previous->$size) {
+            memcpy(data, ptr, size);
+        } else {
+            memcpy(data, ptr, previous->$size);
+        }
     }
 
     // Return the data in the chunk.

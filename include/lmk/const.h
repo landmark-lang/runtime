@@ -32,6 +32,25 @@ struct __lmk_Chunk;
 struct __lmk_TypeInfo;
 struct __lmk_Lifetime;
 struct __lmk_Arena;
+struct __lmk_Thread;
+struct __lmk_Runnable;
+struct __lmk_Stream;
+struct __lmk_Context;
+struct __lmk_String;
+struct __lmk_Environment;
+
+typedef enum {
+    lmk_TypeUnsafeAny = 0,
+    lmk_TypeLifetime,
+    lmk_TypeEnvironment,
+    lmk_TypeThread,
+    lmk_TypeRunnable,
+    lmk_TypeStream,
+    lmk_TypeArena,
+    lmk_TypeAny,
+    lmk_TypeByte,
+    lmk_TypeString,
+} LmkTypeCodes;
 
 /**
  * @since 0.0.1
@@ -49,18 +68,50 @@ typedef void (*lmk_destructor)(void*);
 typedef void* (*lmk_allocator)(struct __lmk_Lifetime* lifetime, size_t size, struct __lmk_TypeInfo* type);
 
 /**
+ * The entry point for any given thread. A thread MUST use this pattern and convention.
+ */
+typedef void (*lmk_ThreadEntryPoint)(void* env);
+
+/**
  * @brief This is used in constructors to kind of bind something to the 'self' pointer in the case that the
  * 'self' pointer is not something already defined in a previous constructor.
  */
-#define $initInstance(type, code)                             \
-    if (is_undefined(self)) {                                 \
-        self = lmk_object_alloc(__local, sizeof(type), code); \
+#define $initInstance(type, code)                            \
+    if (is_undefined(self)) {                                \
+        self = lmk_chunk_alloc(__local, sizeof(type), code); \
     }
 
+typedef struct __lmk_String {
+    /**
+     * The capacity of this string. Essentially, how much this string can hold in total.
+     */
+    size_t capacity;
+
+    /**
+     * The length of this string. Which is basically, how much this string currently holds.
+     */
+    size_t length;
+
+    /**
+     * The chunk of memory where we keep all of the data inside of this string.
+     */
+    uint8_t* data;
+} lmk_String;
+
 typedef struct __lmk_TypeInfo {
-    char* name;
-    int length;
+    /**
+     * The name of this type.
+     */
+    lmk_String* name;
+
+    /**
+     * The code that can be used for fast type checking.
+     */
     size_t id;
+
+    /**
+     * The expected size of every instance of this type.
+     */
     size_t size;
 } lmk_Type;
 
@@ -214,9 +265,96 @@ typedef struct __lmk_Lifetime {
 } lmk_Lifetime;
 
 /**
- * The primary event loop that is used throughout the lifetime of this program. It is the event loop that would run on the main thread.
+ * A structure that represents the given context of Landmark code a thread was running in. It is nice to note that
  */
-extern uv_loop_t* mainIsolate;
+typedef struct __lmk_Context {
+    /**
+     * The name of the Landmark file this comes from.
+     */
+    lmk_String* filename;
+
+    /**
+     * The name of the Landmark function this comes from. This includes all parameters and things like that.
+     */
+    lmk_String* function;
+
+    /**
+     * The line number we are quoting here.
+     */
+    size_t line;
+
+    /**
+     * The column number that this context is quoting here.
+     */
+    size_t column;
+} lmk_Context;
+
+/**
+ * A structure that represents the stack of any given thread.
+ */
+typedef struct __lmk_Stack {
+    /**
+     * The index of the current stack frame.
+     */
+    size_t current;
+
+    /**
+     * The current capacity of this stack.
+     */
+    size_t capacity;
+
+    /**
+     * The stack that was allocated for this
+     */
+    lmk_Context* data;
+} lmk_Stack;
+
+/**
+ * A structure that represents a single isolate of execution of Landmark code. This actually tucks away all of the inconvenient
+ * logic of managing juggling different event loops in different threads. Kind of.
+ */
+typedef struct __lmk_Thread {
+    /**
+     * The event loop for this thread. Only used internally by the runtime and you don't ever need to use this directly. You would in
+     * fact be unable to as its not one of the properties exposed in Landmark's end of the codebase.
+     */
+    uv_loop_t* eventLoop;
+
+    /**
+     * The ID of this thread. This matches the OS dependent
+     */
+    uv_thread_t threadID;
+
+    /**
+     * This thread's stack.
+     */
+    lmk_Stack stack;
+
+    /**
+     * Is this the primary thread?
+     */
+    uint8_t primary;
+} lmk_Thread;
+
+/**
+ * A structure representing the environment that of a function at any given point in time.
+ */
+typedef struct __lmk_Environment {
+    /**
+     * The thread that is powering this environment.
+     */
+    lmk_Thread* thread;
+
+    /**
+     * The arguments this environment were probably started with.
+     */
+} lmk_Environment;
+
+/**
+ * The main thread where the entry point of the Landmark application is called from. This abstraction is used here to ensure we
+ * maintain a semblance of consistency while running our program.
+ */
+extern lmk_Thread* $mainThread;
 
 /**
  * @since 0.0.1
@@ -238,6 +376,23 @@ extern lmk_Lifetime* __static;
  */
 extern int $objectCount;
 
+// For managing the default thread and the state of threads internally.
+lmk_Thread* __lmk_thread_initPrimary();
+lmk_Environment* __lmk_env_init();
+lmk_Context __lmk_context_make(lmk_String* file, lmk_String* function, size_t line, size_t column);
+void __lmk_context_save(lmk_Thread* thread, lmk_Context context);
+void __lmk_context_drop(lmk_Thread* thread);
+
+// For allocating memory used by the runtime internally.
+void* __lmk_chunk_alloc(size_t size);
+void* __lmk_chunk_realloc(void* ptr, size_t size);
+void* __lmk_chunk_calloc(size_t count, size_t size);
+void __lmk_chunk_dealloc(void* address);
+
+// For using strings inside the runtime internally...
+lmk_String* __lmk_string_new(const char* data, size_t length, uint8_t growable);
+void __lmk_string_destroy(lmk_String* string);
+
 // For managing memory and lifetimes.
 lmk_Lifetime* lmk_lifetime_new(uint8_t isArena);
 lmk_Arena* lmk_arena_new(size_t capacity);
@@ -254,7 +409,7 @@ void lmk_mem_dealloc(lmk_Chunk* chunk);
 // For managing the type table.
 void lmk_table_init(size_t capacity);
 void lmk_table_set(int position, lmk_Type type);
-lmk_Type lmk_table_initType(const char* alias, int length, int code);
+lmk_Type lmk_table_initType(const char* alias, int length, int code, size_t size);
 lmk_Type lmk_table_typeOf(void* addr);
 
 // For managing memory kind of.
@@ -266,12 +421,6 @@ void* lmk_arena_alloc(lmk_Arena* arena, size_t size, int type);
 void* lmk_arena_realloc(lmk_Arena* arena, void* mem, size_t size);
 void lmk_arena_free(lmk_Arena* arena, void* mem);
 
-// For allocating memory used by the runtime internally.
-void* __lmk_chunk_alloc(size_t size);
-void* __lmk_chunk_realloc(void* ptr, size_t size);
-void* __lmk_chunk_calloc(size_t count, size_t size);
-void __lmk_chunk_dealloc(void* address);
-
 // For reading memory.
 uint8_t* lmk_getRawOf(void* value);
 uint64_t lmk_getReference(void* value);
@@ -282,12 +431,23 @@ void* lmk_ptr_getValueAtOffset(void* ptr, int offset, int size, uint8_t unsafe);
 void lmk_ptr_setValueAtOffset(void* ptr, int offset, int size, void* value, uint8_t isUnsafe);
 int lmk_ptr_size(void* ptr);
 
+// For string manipulation and things like that.
+lmk_String* lmk_string_new(lmk_Lifetime* lifetime, char* data, size_t length, uint8_t growable);
+void lmk_string_destroy(lmk_Lifetime* lifetime, lmk_String* string);
+
+// For threading.
+lmk_Thread* lmk_thread_init();
+int lmk_thread_start(lmk_Thread* thread, lmk_ThreadEntryPoint entry);
+void lmk_thread_setup(lmk_Thread* thread);
+void lmk_thread_join(lmk_Thread* thread);
+lmk_Environment* lmk_env_init(lmk_Lifetime* lifetime, lmk_Thread* thread);
+
 // For retrieving the type of a variable at runtime.
-void lmk_runtime_panic(void* eventLoop, uint8_t* content, size_t length);
+void lmk_runtime_panic(lmk_Thread* isolate, uint8_t* content, size_t length);
 
 // For I/O...
-void lmk_io_printStdout(void* eventLoop, uint8_t* content, size_t length);
-void lmk_io_printStdErr(void* eventLoop, uint8_t* content, size_t length);
+void lmk_io_printStdout(lmk_Thread* isolate, uint8_t* content, size_t length);
+void lmk_io_printStdErr(lmk_Thread* isolate, uint8_t* content, size_t length);
 
 /**
  * @since 0.0.1

@@ -1,0 +1,50 @@
+#include <lmk/const.h>
+
+lmk_Thread* __lmk_thread_initPrimary() {
+    lmk_Thread* thread = lmk_thread_init();
+    thread->threadID = 0;
+    thread->primary = true;
+    return thread;
+}
+
+lmk_Environment* __lmk_env_init() {
+    return lmk_env_init(__static, $mainThread);
+}
+
+lmk_Context __lmk_context_make(lmk_String* file, lmk_String* function, size_t line, size_t column) {
+    return (lmk_Context){
+        .column = column,
+        .filename = file,
+        .function = function,
+        .line = line,
+    };
+}
+
+void __lmk_context_save(lmk_Thread* thread, lmk_Context context) {
+    lmk_Stack* stack = &thread->stack;
+    stack->current += 1;
+
+    //? Reallocate the stack.
+    if (stack->current >= stack->capacity) {
+        stack->data = (lmk_Context*)__lmk_chunk_realloc(stack->data, stack->capacity * 2);
+    }
+
+    // Now, we can move forward.
+    stack->data[stack->current] = context;
+}
+
+void __lmk_context_drop(lmk_Thread* thread) {
+    lmk_Stack* stack = &thread->stack;
+    lmk_Context context = stack->data[stack->current];
+
+    //? If this is set...
+    if (is_not_undefined(context.filename))
+        __lmk_string_destroy(context.filename);
+
+    //? If this is set...
+    if (is_not_undefined(context.function))
+        __lmk_string_destroy(context.function);
+
+    // Zero this out...
+    stack->data[stack->current] = (lmk_Context){0};
+}

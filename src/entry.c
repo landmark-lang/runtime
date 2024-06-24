@@ -6,12 +6,12 @@
  * up until the point this is executed would ONLY be Landmark configuring the environment it is using to make it possible
  * and easy for the app to run the way we want it to. Which is pretty much securely and properly.
  */
-extern void lmk_main();
+extern void lmk_main(lmk_Environment* env, void* $_);
 
 // For the globals required to maintain the program state.
 int $objectCount = 0;
 lmk_TypeTable* $typeTable = null;
-uv_loop_t* mainIsolate = null;
+lmk_Thread* $mainThread = null;
 lmk_Lifetime* __static = null;
 
 /**
@@ -21,32 +21,29 @@ int main(int argc, char** argv) {
     // First, setup the program arguments and all other variables that might be used in this function and during the
     // ENTIRE lifetime of the application.
     __static = lmk_lifetime_new(true);
+    $mainThread = __lmk_thread_initPrimary();
     $typeTable = __lmk_chunk_alloc(sizeof(lmk_TypeTable));
+
+    // Replace the allocators we have here with what is actually correct.
     uv_replace_allocator(&__lmk_chunk_alloc, &__lmk_chunk_realloc, &__lmk_chunk_calloc, &__lmk_chunk_dealloc);
+
+    // Configure the runtime arguments...
     char** args = uv_setup_args(argc, argv);
 
-    // Try to make console I/O a non-blocking.
-    uv_tty_t* lmk_stdin = __lmk_chunk_alloc(sizeof(uv_tty_t));
-    uv_tty_t* lmk_stdout = __lmk_chunk_alloc(sizeof(uv_tty_t));
-    uv_tty_t* lmk_stderr = __lmk_chunk_alloc(sizeof(uv_tty_t));
+    // Execute the contents of this thread.
+    lmk_thread_setup($mainThread);
 
-    // Create and run the initial isolate.
-    mainIsolate = __lmk_chunk_alloc(sizeof(uv_loop_t));
-    uv_loop_init(mainIsolate);
-
-    // Next, set up console I/O
-    uv_tty_init(mainIsolate, lmk_stdin, LMK_IO_STDIN, 0);
-    uv_tty_init(mainIsolate, lmk_stdout, LMK_IO_STDOUT, 0);
-    uv_tty_init(mainIsolate, lmk_stderr, LMK_IO_STDERR, 0);
+    // Run the program entry point.
+    lmk_main(__lmk_env_init(), null);
 
     // Next, we would ideally want to parse all of the arguments here.
-    int result = uv_run(mainIsolate, UV_RUN_DEFAULT);
+    int result = uv_run($mainThread->eventLoop, UV_RUN_DEFAULT);
 
     // After running the event loop, clean up all memory that was allocated while it was still up and running.
-    uv_loop_close(mainIsolate);
+    uv_loop_close($mainThread->eventLoop);
     lmk_lifetime_dealloc(__static);
     __static = null;
 
     // We can close here.
-    return 0;
+    return result;
 }

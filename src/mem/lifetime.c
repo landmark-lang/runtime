@@ -123,12 +123,12 @@ void lmk_lifetime_dealloc(lmk_Lifetime* lifetime) {
 void lmk_lifetime_append(lmk_Lifetime* lifetime, void* address) {
     //? If you are trying to append memory to an arena allocated lifetime...
     if (is_not_undefined(lifetime->arena)) {
-        lmk_runtime_panic(mainIsolate, (uint8_t*)"Memory cannot be appended to a lifetime that uses the arena allocator.", 70);
+        lmk_runtime_panic($mainThread, (uint8_t*)"Memory cannot be appended to a lifetime that uses the arena allocator.", 70);
     }
 
     //! Validate the memory to ensure we made it.
     if (!lmk_alloc_validate(address)) {
-        lmk_runtime_panic(mainIsolate, (uint8_t*)"Unable to add unsafe memory into a lifetime.", 44);
+        lmk_runtime_panic($mainThread, (uint8_t*)"Unable to add unsafe memory into a lifetime.", 44);
     }
 
     // Now, do the needful.
@@ -163,12 +163,12 @@ void lmk_lifetime_append(lmk_Lifetime* lifetime, void* address) {
 void lmk_lifetime_remove(lmk_Lifetime* lifetime, void* address) {
     //? If you are trying to append memory to an arena allocated lifetime...
     if (is_not_undefined(lifetime->arena)) {
-        lmk_runtime_panic(mainIsolate, (uint8_t*)"Memory cannot be removed from a lifetime that uses the arena allocator.", 71);
+        lmk_runtime_panic($mainThread, (uint8_t*)"Memory cannot be removed from a lifetime that uses the arena allocator.", 71);
     }
 
     //! Validate the memory to ensure we made it.
     if (!lmk_alloc_validate(address)) {
-        lmk_runtime_panic(mainIsolate, (uint8_t*)"Unable to remove unsafe memory from a lifetime's scope.", 55);
+        lmk_runtime_panic($mainThread, (uint8_t*)"Unable to remove unsafe memory from a lifetime's scope.", 55);
     }
 
     // Fetch the first entry in this lifetime that matches this one.
@@ -176,7 +176,7 @@ void lmk_lifetime_remove(lmk_Lifetime* lifetime, void* address) {
 
     //! If this does not come from the lifetime you want to remove it from...
     if (chunk->lifetime != lifetime) {
-        lmk_runtime_panic(mainIsolate, (uint8_t*)"Unable to remove a reference from a lifetime which does not own it.", 67);
+        lmk_runtime_panic($mainThread, (uint8_t*)"Unable to remove a reference from a lifetime which does not own it.", 67);
     }
 
     //? While this is fine.
@@ -191,12 +191,12 @@ void lmk_lifetime_remove(lmk_Lifetime* lifetime, void* address) {
 
 void lmk_lifetime_move(lmk_Lifetime* destination, void* address) {
     if (is_not_undefined(destination->arena)) {
-        lmk_runtime_panic(mainIsolate, (uint8_t*)"Memory cannot be moved to a lifetime that uses the arena allocator.", 67);
+        lmk_runtime_panic($mainThread, (uint8_t*)"Memory cannot be moved to a lifetime that uses the arena allocator.", 67);
     }
 
     //! Validate the memory to ensure we made it.
     if (!lmk_alloc_validate(address)) {
-        lmk_runtime_panic(mainIsolate, (uint8_t*)"Unable to move unsafe memory between different lifetimes.", 57);
+        lmk_runtime_panic($mainThread, (uint8_t*)"Unable to move unsafe memory between different lifetimes.", 57);
     }
 
     // Fetch the first entry in this lifetime that matches this one.
@@ -256,7 +256,7 @@ lmk_Chunk* lmk_mem_alloc(size_t size, int type) {
 void lmk_mem_dealloc(lmk_Chunk* chunk) {
     // If this is defined...
     if (!lmk_mem_validate(chunk)) {
-        lmk_runtime_panic(mainIsolate, (uint8_t*)"Attempted to deallocate an unsafe pointer using the internal memory deallocation utilities.", 91);
+        lmk_runtime_panic($mainThread, (uint8_t*)"Attempted to deallocate an unsafe pointer using the internal memory deallocation utilities.", 91);
     }
 
     //! Invoke the deallocator if any one is configured.

@@ -116,7 +116,7 @@ void *lmk_arena_alloc(lmk_Arena *arena, size_t size, int type) {
 void *lmk_arena_realloc(lmk_Arena *arena, void *mem, size_t size) {
     // If this is defined...
     if (!lmk_alloc_validate(mem)) {
-        lmk_runtime_panic(mainIsolate, (uint8_t *)"Attempted to reallocate an unsafe pointer using the internal memory reallocation utilities.", 91);
+        lmk_runtime_panic($mainThread, (uint8_t *)"Attempted to reallocate an unsafe pointer using the internal memory reallocation utilities.", 91);
     }
 
     // Do some more stuff...
@@ -138,7 +138,7 @@ void *lmk_arena_realloc(lmk_Arena *arena, void *mem, size_t size) {
 void lmk_arena_free(lmk_Arena *arena, void *mem) {
     // If this could not be validated...
     if (!lmk_alloc_validate(mem)) {
-        lmk_runtime_panic(mainIsolate, (uint8_t *)"Cannot deallocate any memory inside of an arena if it was not allocated using the Landmark runtime.", 99);
+        lmk_runtime_panic($mainThread, (uint8_t *)"Cannot deallocate any memory inside of an arena if it was not allocated using the Landmark runtime.", 99);
     }
 
     //? Next, we just zero it out from where it starts...
