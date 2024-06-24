@@ -73,6 +73,11 @@ typedef void* (*lmk_allocator)(struct __lmk_Lifetime* lifetime, size_t size, str
 typedef void (*lmk_ThreadEntryPoint)(void* env);
 
 /**
+ * The callback for a read function in Landmark. Any function that reads from a stream uses this to manage the async result.
+ */
+typedef void (*lmk_ReadCallback)();
+
+/**
  * @brief This is used in constructors to kind of bind something to the 'self' pointer in the case that the
  * 'self' pointer is not something already defined in a previous constructor.
  */
@@ -262,6 +267,12 @@ typedef struct __lmk_Lifetime {
      * The lifetime that owns the group inside which we find this one.
      */
     struct __lmk_Lifetime* group;
+
+    /**
+     * The thread this lifetime comes from. This is kind of like a utility field we use to retrieve the context of a function since all
+     * Landmark functions have a __local lifetime. We can just take advantage of that trait to add support for the desired behavior.
+     */
+    struct __lmk_Thread* thread;
 } lmk_Lifetime;
 
 /**
@@ -307,7 +318,7 @@ typedef struct __lmk_Stack {
      * The stack that was allocated for this
      */
     lmk_Context* data;
-} lmk_Stack;
+} lmk_CallStack;
 
 /**
  * A structure that represents a single isolate of execution of Landmark code. This actually tucks away all of the inconvenient
@@ -328,12 +339,32 @@ typedef struct __lmk_Thread {
     /**
      * This thread's stack.
      */
-    lmk_Stack stack;
+    lmk_CallStack stack;
 
     /**
      * Is this the primary thread?
      */
     uint8_t primary;
+
+    /**
+     * This thread's handle to its standard input stream.
+     */
+    uv_tty_t* stdIn;
+
+    /**
+     * This thread's handle to its standard output stream.
+     */
+    uv_tty_t* stdOut;
+
+    /**
+     * This thread's handle to its standard error stream.
+     */
+    uv_tty_t* stdErr;
+
+    /**
+     * The error this thread has come across.
+     */
+    void* error;
 } lmk_Thread;
 
 /**
@@ -394,7 +425,7 @@ lmk_String* __lmk_string_new(const char* data, size_t length, uint8_t growable);
 void __lmk_string_destroy(lmk_String* string);
 
 // For managing memory and lifetimes.
-lmk_Lifetime* lmk_lifetime_new(uint8_t isArena);
+lmk_Lifetime* lmk_lifetime_new(lmk_Thread* thread, uint8_t isArena);
 lmk_Arena* lmk_arena_new(size_t capacity);
 void lmk_lifetime_group(lmk_Lifetime* lifetime, lmk_Lifetime* other);
 void lmk_lifetime_dealloc(lmk_Lifetime* lifetime);
@@ -440,14 +471,16 @@ lmk_Thread* lmk_thread_init();
 int lmk_thread_start(lmk_Thread* thread, lmk_ThreadEntryPoint entry);
 void lmk_thread_setup(lmk_Thread* thread);
 void lmk_thread_join(lmk_Thread* thread);
+lmk_Thread* lmk_thread_getCallingThread(void);
 lmk_Environment* lmk_env_init(lmk_Lifetime* lifetime, lmk_Thread* thread);
 
 // For retrieving the type of a variable at runtime.
-void lmk_runtime_panic(lmk_Thread* isolate, uint8_t* content, size_t length);
+void lmk_runtime_panic(lmk_Thread* isolate, lmk_String* string);
 
-// For I/O...
-void lmk_io_printStdout(lmk_Thread* isolate, uint8_t* content, size_t length);
-void lmk_io_printStdErr(lmk_Thread* isolate, uint8_t* content, size_t length);
+// For console I/O streaming.
+void lmk_io_printStdout(lmk_Thread* isolate, lmk_String* str);
+void lmk_io_printStdErr(lmk_Thread* isolate, lmk_String* str);
+void lmk_io_readStdIn(lmk_Thread* isolate, lmk_String* output);
 
 /**
  * @since 0.0.1

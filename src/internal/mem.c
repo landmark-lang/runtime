@@ -14,7 +14,7 @@ void* __lmk_chunk_realloc(void* ptr, size_t size) {
 
     //! Validate the memory to ensure we made it.
     if (!lmk_alloc_validate(ptr)) {
-        lmk_runtime_panic($mainThread, (uint8_t*)"Unable to reallocate memory that was created outside of the Landmark runtime using the Landmark internal helpers.", 113);
+        lmk_runtime_panic($mainThread, __lmk_string_new("Unable to reallocate memory that was created outside of the Landmark runtime using the Landmark internal helpers.", 113, false));
     }
 
     // Get the previous chunk of memory.

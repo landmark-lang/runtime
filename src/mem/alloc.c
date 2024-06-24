@@ -50,7 +50,7 @@ void lmk_chunk_dealloc(lmk_Lifetime* lifetime, void* mem) {
 
     //! If this does not come from the lifetime you want to remove it from...
     if (chunk->lifetime != lifetime) {
-        lmk_runtime_panic($mainThread, (uint8_t*)"Unable to remove a reference from a lifetime which does not own it.", 67);
+        lmk_runtime_panic(lifetime->thread, __lmk_string_new("Unable to remove a reference from a lifetime which does not own it.", 67, false));
     }
 
     //? While this is fine.
@@ -59,7 +59,11 @@ void lmk_chunk_dealloc(lmk_Lifetime* lifetime, void* mem) {
 
     // Adjust this out of existence.
     chunk->previous->next = chunk->next;
-    chunk->next->previous = chunk->previous;
+
+    //? Do the clap back.
+    if (is_not_undefined(chunk->next)) {
+        chunk->next->previous = chunk->previous;
+    }
 
     //? Free the memory used by this chunk if it was allocated using the "linear" allocation model.
     if (is_undefined(lifetime->arena)) {

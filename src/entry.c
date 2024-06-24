@@ -20,8 +20,9 @@ lmk_Lifetime* __static = null;
 int main(int argc, char** argv) {
     // First, setup the program arguments and all other variables that might be used in this function and during the
     // ENTIRE lifetime of the application.
-    __static = lmk_lifetime_new(true);
+    __static = lmk_lifetime_new(null, true);
     $mainThread = __lmk_thread_initPrimary();
+    __static->thread = $mainThread;
     $typeTable = __lmk_chunk_alloc(sizeof(lmk_TypeTable));
 
     // Replace the allocators we have here with what is actually correct.
@@ -34,7 +35,8 @@ int main(int argc, char** argv) {
     lmk_thread_setup($mainThread);
 
     // Run the program entry point.
-    lmk_main(__lmk_env_init(), null);
+    // lmk_main(__lmk_env_init(), null);
+    lmk_io_printStdout($mainThread, __lmk_string_new("Hello, World!\n", 14, false));
 
     // Next, we would ideally want to parse all of the arguments here.
     int result = uv_run($mainThread->eventLoop, UV_RUN_DEFAULT);

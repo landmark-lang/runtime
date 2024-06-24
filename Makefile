@@ -11,7 +11,7 @@ TARGET_WINDOWS=x86_64-windows
 TARGET_LINUX=x86_64-linux
 
 # define any compile-time flags
-CFLAGS = -Wall -g -pthread
+CFLAGS = -Wall -g #-pthread
 
 # define any directories containing header files other than /usr/include
 INCLUDES = -I/usr/local/include/ -I./include/

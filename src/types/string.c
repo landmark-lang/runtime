@@ -1,9 +1,10 @@
 #include <lmk/const.h>
+#include <string.h>
 
 lmk_String* lmk_string_new(lmk_Lifetime* lifetime, char* data, size_t length, uint8_t growable) {
     lmk_String* string = lmk_chunk_alloc(lifetime, sizeof(lmk_String), lmk_TypeString);
     string->length = length;
-    string->capacity = length;
+    string->capacity = length + 1;
     string->data = null;
 
     //? If this string is growable...
@@ -14,6 +15,7 @@ lmk_String* lmk_string_new(lmk_Lifetime* lifetime, char* data, size_t length, ui
     //? If there is some space that can be used here.
     if (length > 0 && is_not_undefined(data)) {
         string->data = lmk_chunk_alloc(lifetime, sizeof(uint8_t) * string->capacity, lmk_TypeByte);
+        memcpy(string->data, data, length);
     }
 
     // Return this string.

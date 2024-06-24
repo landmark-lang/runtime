@@ -2,7 +2,7 @@
 
 lmk_Thread* __lmk_thread_initPrimary() {
     lmk_Thread* thread = lmk_thread_init();
-    thread->threadID = 0;
+    thread->threadID = uv_thread_self();
     thread->primary = true;
     return thread;
 }
@@ -21,12 +21,12 @@ lmk_Context __lmk_context_make(lmk_String* file, lmk_String* function, size_t li
 }
 
 void __lmk_context_save(lmk_Thread* thread, lmk_Context context) {
-    lmk_Stack* stack = &thread->stack;
+    lmk_CallStack* stack = &thread->stack;
     stack->current += 1;
 
     //? Reallocate the stack.
     if (stack->current >= stack->capacity) {
-        stack->data = (lmk_Context*)__lmk_chunk_realloc(stack->data, stack->capacity * 2);
+        stack->data = (lmk_Context*)__lmk_chunk_realloc(stack->data, sizeof(lmk_Context) * stack->capacity * 2);
     }
 
     // Now, we can move forward.
@@ -34,7 +34,7 @@ void __lmk_context_save(lmk_Thread* thread, lmk_Context context) {
 }
 
 void __lmk_context_drop(lmk_Thread* thread) {
-    lmk_Stack* stack = &thread->stack;
+    lmk_CallStack* stack = &thread->stack;
     lmk_Context context = stack->data[stack->current];
 
     //? If this is set...
@@ -47,4 +47,5 @@ void __lmk_context_drop(lmk_Thread* thread) {
 
     // Zero this out...
     stack->data[stack->current] = (lmk_Context){0};
+    stack->current -= 1;
 }

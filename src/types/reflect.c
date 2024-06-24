@@ -4,7 +4,7 @@
 
 void lmk_table_init(size_t size) {
     if (is_undefined($typeTable)) {
-        lmk_runtime_panic($mainThread, (uint8_t*)"Cannot initialize the table before memory is allocated for it.", 62);
+        lmk_runtime_panic($mainThread, __lmk_string_new("Cannot initialize the table before memory is allocated for it.", 62, false));
     }
 
     $typeTable->capacity = size;
@@ -15,7 +15,7 @@ void lmk_table_init(size_t size) {
 void lmk_table_set(int position, lmk_Type type) {
     //? If the type table is empty...
     if (position >= $typeTable->capacity) {
-        lmk_runtime_panic($mainThread, (uint8_t*)"Cannot write this value to the type table because it is out of bounds.", 70);
+        lmk_runtime_panic($mainThread, __lmk_string_new("Cannot write this value to the type table because it is out of bounds.", 70, false));
     }
 
     // Push this up top.
@@ -45,7 +45,7 @@ lmk_Type lmk_table_typeOf(void* addr) {
 
     //? Then return the type at this index.
     if (typeIndex >= $typeTable->capacity) {
-        lmk_runtime_panic($mainThread, (uint8_t*)"Cannot read this value to the type table because it is out of bounds.", 69);
+        lmk_runtime_panic($mainThread, __lmk_string_new("Cannot read this value to the type table because it is out of bounds.", 69, false));
     }
 
     // Just return what we found here then.
