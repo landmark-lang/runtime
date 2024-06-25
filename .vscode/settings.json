@@ -1,7 +1,9 @@
 {
 	"C_Cpp.errorSquiggles": "enabled",
 	"files.associations": {
+		"*.php": "php",
 		"*.h": "c",
-		"cstdlib": "c"
+		"cstdlib": "c",
+		"functional": "c"
 	}
 }

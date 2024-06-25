@@ -7,8 +7,10 @@ lmk_Thread* __lmk_thread_initPrimary() {
     return thread;
 }
 
-lmk_Environment* __lmk_env_init() {
-    return lmk_env_init(__static, $mainThread);
+lmk_Environment* __lmk_env_init(char** args) {
+    lmk_Environment* env = lmk_env_init(__static, $mainThread);
+    // TODO: Parse the command line arguments before returning this one.
+    return env;
 }
 
 lmk_Context __lmk_context_make(lmk_String* file, lmk_String* function, size_t line, size_t column) {

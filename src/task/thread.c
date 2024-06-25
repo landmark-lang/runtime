@@ -6,6 +6,16 @@ static lmk_Thread** $threads = null;
 static size_t count = 0;
 static size_t capacity = 32;
 
+static ssize_t __lmk_thread_findById(uv_thread_t handle) {
+    for (int i = 0; i < count; i++) {
+        if ($threads[i]->threadID == handle) {
+            return i;
+        }
+    }
+
+    return -1;
+}
+
 static void __lmk_thread_appendToList(lmk_Thread* thread) {
     //? First, check if this is undefined.
     if (is_undefined($threads)) {
@@ -15,15 +25,14 @@ static void __lmk_thread_appendToList(lmk_Thread* thread) {
     //? This is fine.
     if (count >= capacity) {
         capacity = capacity * 2;
-        lmk_Thread** old = $threads;
         $threads = __lmk_chunk_realloc($threads, sizeof(lmk_Thread*) * capacity);
     }
 
     //? Find the index of the duplicate if we have any good matches.
-    size_t index = 0;
+    size_t index = __lmk_thread_findById(thread->threadID);
 
     //? If this is fine....
-    if (index == 0) {
+    if (index == -1) {
         index = ++count;
     }
 
@@ -72,10 +81,8 @@ void lmk_thread_setup(lmk_Thread* thread) {
     //? If this is the main thread.
     if (thread->primary) {
         thread->threadID = uv_thread_self();
+        __lmk_thread_appendToList(thread);
     }
-
-    //? Add this thread to our list of threads.
-    __lmk_thread_appendToList(thread);
 }
 
 lmk_Environment* lmk_env_init(lmk_Lifetime* lifetime, lmk_Thread* thread) {
@@ -90,6 +97,9 @@ int lmk_thread_start(lmk_Thread* thread, lmk_ThreadEntryPoint entry) {
 
     // Second, actually allocate the OS thread.
     uv_thread_create(&thread->threadID, entry, lmk_env_init(__static, thread));
+
+    //? Then we do this here.
+    __lmk_thread_appendToList(thread);
 
     // Next, we would ideally want to parse all of the arguments here.
     int result = uv_run(thread->eventLoop, UV_RUN_DEFAULT);
@@ -106,17 +116,12 @@ void lmk_thread_join(lmk_Thread* thread) {
 }
 
 lmk_Thread* lmk_thread_getCallingThread(void) {
-    uv_thread_t result = uv_thread_self();
+    ssize_t index = __lmk_thread_findById(uv_thread_self());
 
-    for (int i = 0; i <= count; i++) {
-        if ($threads[i]->threadID == result) {
-            return $threads[i];
-        }
+    if (index < 0) {
+        lmk_runtime_panic($mainThread, __lmk_string_new("Unable to get the thread that a given context is calling from.", 62, false));
     }
 
-    // TODO: Do something hard if this failed.
-    lmk_runtime_panic($mainThread, __lmk_string_new("Unable to get the thread that a given context is calling from.", 62, false));
-
     // Return this.
-    return null;
+    return $threads[index];
 }

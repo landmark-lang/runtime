@@ -38,6 +38,7 @@ struct __lmk_Stream;
 struct __lmk_Context;
 struct __lmk_String;
 struct __lmk_Environment;
+struct __lmk_IOReadBlock;
 
 typedef enum {
     lmk_TypeUnsafeAny = 0,
@@ -75,7 +76,7 @@ typedef void (*lmk_ThreadEntryPoint)(void* env);
 /**
  * The callback for a read function in Landmark. Any function that reads from a stream uses this to manage the async result.
  */
-typedef void (*lmk_ReadCallback)();
+typedef void (*lmk_ReadCallback)(struct __lmk_IOReadBlock* result);
 
 /**
  * @brief This is used in constructors to kind of bind something to the 'self' pointer in the case that the
@@ -367,6 +368,16 @@ typedef struct __lmk_Thread {
     void* error;
 } lmk_Thread;
 
+typedef struct __lmk_Runnable {
+} lmk_Runnable;
+
+typedef struct __lmk_IOReadBlock {
+    lmk_Thread* thread;
+    lmk_ReadCallback callback;
+    lmk_String* output;
+    lmk_Runnable* runnable;
+} lmk_IOReadBlock;
+
 /**
  * A structure representing the environment that of a function at any given point in time.
  */
@@ -409,7 +420,7 @@ extern int $objectCount;
 
 // For managing the default thread and the state of threads internally.
 lmk_Thread* __lmk_thread_initPrimary();
-lmk_Environment* __lmk_env_init();
+lmk_Environment* __lmk_env_init(char** args);
 lmk_Context __lmk_context_make(lmk_String* file, lmk_String* function, size_t line, size_t column);
 void __lmk_context_save(lmk_Thread* thread, lmk_Context context);
 void __lmk_context_drop(lmk_Thread* thread);
@@ -480,7 +491,7 @@ void lmk_runtime_panic(lmk_Thread* isolate, lmk_String* string);
 // For console I/O streaming.
 void lmk_io_printStdout(lmk_Thread* isolate, lmk_String* str);
 void lmk_io_printStdErr(lmk_Thread* isolate, lmk_String* str);
-void lmk_io_readStdIn(lmk_Thread* isolate, lmk_String* output);
+void lmk_io_readStdIn(lmk_Thread* isolate, lmk_String* output, lmk_IOReadBlock* readBlock);
 
 /**
  * @since 0.0.1
