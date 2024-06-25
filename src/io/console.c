@@ -66,7 +66,7 @@ void lmk_io_printStdErr(lmk_Thread* isolate, lmk_String* str) {
     uv_write(request, (uv_stream_t*)isolate->stdErr, (uv_buf_t[]){buffer}, 1, &__lmk_onWriteComplete);
 }
 
-void lmk_io_readStdIn(lmk_Thread* isolate, lmk_String* output, lmk_IOReadBlock* readBlock) {
+void lmk_io_readLineStdIn(lmk_Thread* isolate, lmk_String* output, lmk_IOReadBlock* readBlock) {
     if (is_not_undefined(isolate->stdIn->data)) {
         lmk_runtime_panic(isolate, __lmk_string_new("Shit", 4, false));
         return;

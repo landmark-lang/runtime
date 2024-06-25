@@ -491,7 +491,7 @@ void lmk_runtime_panic(lmk_Thread* isolate, lmk_String* string);
 // For console I/O streaming.
 void lmk_io_printStdout(lmk_Thread* isolate, lmk_String* str);
 void lmk_io_printStdErr(lmk_Thread* isolate, lmk_String* str);
-void lmk_io_readStdIn(lmk_Thread* isolate, lmk_String* output, lmk_IOReadBlock* readBlock);
+void lmk_io_readLineStdIn(lmk_Thread* isolate, lmk_String* output, lmk_IOReadBlock* readBlock);
 
 /**
  * @since 0.0.1

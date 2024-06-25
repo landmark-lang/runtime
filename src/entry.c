@@ -31,7 +31,7 @@ static void __lmk_run_main(uv_idle_t* mainFn) {
 
     // Then move one.
     lmk_io_printStdout($mainThread, __lmk_string_new("Hello World from the Landmark runtime!\n", 39, false));
-    lmk_io_readStdIn($mainThread, str, readBlock);
+    lmk_io_readLineStdIn($mainThread, str, readBlock);
 
     //? Initialize the environment.
     // lmk_main(__lmk_env_init(mainFn->data));
