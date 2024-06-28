@@ -14,24 +14,13 @@ lmk_TypeTable* $typeTable = null;
 lmk_Thread* $mainThread = null;
 lmk_Lifetime* __static = null;
 
-static void __lmk_io_readCallback(lmk_IOReadBlock* block) {
-    lmk_io_printStdout(block->thread, block->output);
-}
-
 static void __lmk_run_main(uv_idle_t* mainFn) {
     // We only want to call this once.
     uv_idle_stop(mainFn);
-    __lmk_chunk_dealloc(mainFn);
-
-    lmk_String* str = __lmk_string_new(null, 1024, true);
-    lmk_IOReadBlock* readBlock = __lmk_chunk_alloc(sizeof(lmk_IOReadBlock));
-    readBlock->callback = &__lmk_io_readCallback;
-    readBlock->thread = $mainThread;
-    readBlock->output = str;
+    __lmk_chunk_dealloc(mainFn); 
 
     // Then move one.
     lmk_io_printStdout($mainThread, __lmk_string_new("Hello World from the Landmark runtime!\n", 39, false));
-    lmk_io_readLineStdIn($mainThread, str, readBlock);
 
     //? Initialize the environment.
     // lmk_main(__lmk_env_init(mainFn->data));

@@ -33,12 +33,10 @@ struct __lmk_TypeInfo;
 struct __lmk_Lifetime;
 struct __lmk_Arena;
 struct __lmk_Thread;
-struct __lmk_Runnable;
-struct __lmk_Stream;
+struct __lmk_Task;
 struct __lmk_Context;
 struct __lmk_String;
 struct __lmk_Environment;
-struct __lmk_IOReadBlock;
 
 typedef enum {
     lmk_TypeUnsafeAny = 0,
@@ -53,12 +51,34 @@ typedef enum {
     lmk_TypeString,
 } LmkTypeCodes;
 
+typedef enum {
+    /**
+     * The task is running so there is not a single need to schedule it.
+     */
+    lmk_TaskRunning,
+
+    /**
+     * The task is blocked so it should not be scheduled.
+     */
+    lmk_TaskBlocked,
+
+    /**
+     * The task is completed so it can be scheduled.
+     */
+    lmk_TaskCompleted,
+} lmk_TaskStatus;
+
 /**
  * @since 0.0.1
  *
  * The data type used to represent destructor functions in Landmark.
  */
 typedef void (*lmk_destructor)(void*);
+
+/**
+ * Something used to describe any task handle in Landmark. This is easy because libUV did it for us.
+ */
+typedef uv_handle_t lmk_TaskHandle;
 
 /**
  * @since 0.0.1
@@ -74,9 +94,9 @@ typedef void* (*lmk_allocator)(struct __lmk_Lifetime* lifetime, size_t size, str
 typedef void (*lmk_ThreadEntryPoint)(void* env);
 
 /**
- * The callback for a read function in Landmark. Any function that reads from a stream uses this to manage the async result.
+ * The callback associated with a task when it is at a given status. This is called every now and then,
  */
-typedef void (*lmk_ReadCallback)(struct __lmk_IOReadBlock* result);
+typedef void (*lmk_TaskCallback)(struct __lmk_Task* task, void* data);
 
 /**
  * @brief This is used in constructors to kind of bind something to the 'self' pointer in the case that the
@@ -368,15 +388,25 @@ typedef struct __lmk_Thread {
     void* error;
 } lmk_Thread;
 
-typedef struct __lmk_Runnable {
-} lmk_Runnable;
+/**
+ * This is fair to be honest.
+ */
+typedef struct __lmk_Task {
+    /**
+     * The current state of this task.
+     */
+    lmk_TaskStatus state;
 
-typedef struct __lmk_IOReadBlock {
-    lmk_Thread* thread;
-    lmk_ReadCallback callback;
-    lmk_String* output;
-    lmk_Runnable* runnable;
-} lmk_IOReadBlock;
+    /**
+     * The current task handle that's blocking this task. It is basically what we poll for to see if the task can be continued.
+     */
+    lmk_TaskHandle* handle;
+
+    /**
+     * The function to call that should modify the state of this task itself.
+     */
+    lmk_TaskCallback callback;
+} lmk_Task;
 
 /**
  * A structure representing the environment that of a function at any given point in time.
@@ -491,7 +521,7 @@ void lmk_runtime_panic(lmk_Thread* isolate, lmk_String* string);
 // For console I/O streaming.
 void lmk_io_printStdout(lmk_Thread* isolate, lmk_String* str);
 void lmk_io_printStdErr(lmk_Thread* isolate, lmk_String* str);
-void lmk_io_readLineStdIn(lmk_Thread* isolate, lmk_String* output, lmk_IOReadBlock* readBlock);
+void lmk_io_readStdIn(lmk_Thread* isolate, lmk_String* output, lmk_Task* task);
 
 /**
  * @since 0.0.1
