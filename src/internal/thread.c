@@ -4,6 +4,7 @@ lmk_Thread* __lmk_thread_initPrimary() {
     lmk_Thread* thread = lmk_thread_init();
     thread->threadID = uv_thread_self();
     thread->primary = true;
+    thread->eventLoop = uv_default_loop();
     return thread;
 }
 

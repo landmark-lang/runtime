@@ -30,7 +30,7 @@ static void __lmk_run_main(uv_idle_t* mainFn) {
  * The entry point for all Landmark programs. Sets up the state and environment in order to prepare any Landmark app for the correct behavior when it is started up.
  */
 int main(int argc, char** args) {
-    // First, setup the program arguments and all other variables that might be used in this function and during the
+    // First, set up the program arguments and all other variables that might be used in this function and during the
     // ENTIRE lifetime of the application.
     __static = lmk_lifetime_new(null, true);
     $mainThread = __lmk_thread_initPrimary();
@@ -52,7 +52,7 @@ int main(int argc, char** args) {
     uv_idle_init($mainThread->eventLoop, mainFn);
     uv_idle_start(mainFn, &__lmk_run_main);
 
-    // Next, we would ideally want to parse all of the arguments here.
+    // Next, we would ideally want to parse all the arguments here.
     int result = uv_run($mainThread->eventLoop, UV_RUN_DEFAULT);
 
     // After running the event loop, clean up all memory that was allocated while it was still up and running.

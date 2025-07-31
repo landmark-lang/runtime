@@ -4,6 +4,9 @@
 		"*.php": "php",
 		"*.h": "c",
 		"cstdlib": "c",
-		"functional": "c"
-	}
+		"functional": "c",
+		"*.ttml": "xml",
+		"*.ttss": "css"
+	},
+	"cmake.ignoreCMakeListsMissing": true
 }

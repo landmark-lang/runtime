@@ -2,7 +2,7 @@
 CC = clang
 
 # Our archiver
-AR = zig ar
+AR = ar
 
 # The Windows target
 TARGET_WINDOWS=x86_64-windows
@@ -11,10 +11,7 @@ TARGET_WINDOWS=x86_64-windows
 TARGET_LINUX=x86_64-linux
 
 # define any compile-time flags
-CFLAGS = -Wall -g #-pthread
-
-# define any directories containing header files other than /usr/include
-INCLUDES = -I/usr/local/include/ -I./include/
+CFLAGS = -I./include/ -I/usr/local/include/ -Wall -g #-pthread
 
 # define library paths in addition to /usr/lib
 LFLAGS = -L./lib/${TARGET}
@@ -45,7 +42,7 @@ endif
 
 .PHONY: depend clean clear win_amd64_d linux_amd64_d win_amd64 linux_amd64
 
-all:    $(MAIN)
+all: $(MAIN) $(OBJS)
 	@echo  Landmark runtime has been built
 
 $(MAIN): $(OBJS) 

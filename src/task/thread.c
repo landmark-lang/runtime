@@ -66,7 +66,9 @@ void lmk_thread_setup(lmk_Thread* thread) {
     uv_tty_t* lmk_stderr = __lmk_chunk_alloc(sizeof(uv_tty_t));
 
     // Initialize the thread's event loop.
-    uv_loop_init(isolate);
+    if (!thread->primary) {
+        uv_loop_init(isolate);
+    }
 
     // Next, set up console I/O
     uv_tty_init(isolate, lmk_stdin, LMK_IO_STDIN, 0);
@@ -79,7 +81,7 @@ void lmk_thread_setup(lmk_Thread* thread) {
     thread->stdErr = lmk_stderr;
 
     //? If this is the main thread.
-    if (thread->primary) {
+    if (!thread->primary) {
         thread->threadID = uv_thread_self();
         __lmk_thread_appendToList(thread);
     }
