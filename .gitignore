@@ -56,6 +56,7 @@ dkms.conf
 # Anything that has been built in the SDK to test, should be ignored.
 bin/
 build/
+lib/src/
 
 # Any core dumps
 **/vgcore.**
