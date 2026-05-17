@@ -38,6 +38,7 @@
 #include <lmk/landmark_console.h>
 #include <lmk/landmark_udp.h>
 #include <string.h>
+#include <stdio.h>
 
 #define SERVER_IP "0.0.0.0"
 #define SERVER_PORT 9001

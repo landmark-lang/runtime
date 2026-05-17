@@ -130,6 +130,17 @@ typedef struct __lmk_Annotation {
 
 Annotations are attached to `lmk_Type` entries at type-table initialisation time and are **never copied or heap-allocated** by the reflection engine, making annotation lookups free of dynamic allocation on the hot path.
 
+In 0.0.3, `lmk_Type` also carries rich member metadata:
+
+```c
+const lmk_ReflectProperty* properties;
+size_t propertyCount;
+const lmk_ReflectMethod* methods;
+size_t methodCount;
+```
+
+This enables runtime listing, annotation lookup, and dynamic interaction with concrete C struct instances.
+
 **Core reflection functions**:
 
 | Function | Description |
@@ -138,6 +149,10 @@ Annotations are attached to `lmk_Type` entries at type-table initialisation time
 | `lmk_reflect_size_of(ptr)` | Return the allocation size (bytes) recorded in the chunk header. Returns 0 for unrecognised pointers. |
 | `lmk_reflect_get_annotation(type, name, nameLen)` | Linear search over `type->annotations`; returns a const pointer or NULL. |
 | `lmk_reflect_get_object_annotation(ptr, name, nameLen)` | Combines `lmk_reflect_type_of` + `lmk_reflect_get_annotation` in one call. |
+| `lmk_reflect_get_properties(type, &out)` / `lmk_reflect_get_methods(type, &out)` | Enumerate all registered properties and methods for a type. |
+| `lmk_reflect_get_property(type, name, len)` | Cached property lookup by name (offset metadata included). |
+| `lmk_reflect_get_property_value(instance, ...)` / `lmk_reflect_set_property_value(instance, ...)` | Safe offset-based read/write against real struct memory. |
+| `lmk_reflect_invoke_method(instance, name, len, parent, argc, argv, &status)` | Dynamic method dispatch using unified frame signature with auto receiver. |
 
 **Example — attaching annotations at table initialisation**:
 
@@ -162,6 +177,35 @@ if (ann) {
     // obj's type carries the @Nullable annotation
 }
 ```
+
+**Example — dynamic property get/set via offset mapping**:
+```c
+typedef struct {
+    int age;
+} User;
+
+User* user = lmk_chunk_alloc(local, sizeof(User), USER_TYPE_ID);
+int newAge = 33;
+lmk_reflect_set_property_value(user, "age", 3, &newAge, sizeof(newAge));
+
+int currentAge = 0;
+lmk_reflect_get_property_value(user, "age", 3, &currentAge, sizeof(currentAge));
+```
+
+**Example — dynamic method dispatch (unified signature)**:
+```c
+void* result = lmk_reflect_invoke_method(
+    user,
+    "greet", 5,
+    parentContext,
+    1,
+    (void*[]){ "Landmark" },
+    &status);
+```
+
+`lmk_reflect_invoke_method` always calls methods in the form:
+`void* execution_frame(void* optional_receiver, LandmarkContext parent_context, ...)`.
+The reflected object instance is automatically supplied as `optional_receiver`.
 
 ### Validating an Invalid Reference
 
@@ -250,7 +294,7 @@ The check is cheap (O(log N) per lifetime level, typically 1–3 levels deep) an
 
 ## High-Level API Reference
 
-The high-level APIs (`landmark_console`, `landmark_dns`, `landmark_fs`, `landmark_tcp`) hide libuv
+The high-level APIs (`landmark_console`, `landmark_dns`, `landmark_fs`, `landmark_tcp`, `landmark_udp`) hide libuv
 boilerplate and wire lifetime safety in automatically.  Include the corresponding header and link
 against `lmk_rt`.
 
@@ -347,6 +391,34 @@ lmk_UvRequest* readReq = lmk_tcp_read_async(lifetime, env->thread, ctx,
 
 ---
 
+### `landmark_udp.h` — UDP Networking
+
+| Function | Description |
+|---|---|
+| `lmk_udp_new(lifetime, thread, ctx)` | Create/init a UDP handle (`uv_udp_init` equivalent). |
+| `lmk_udp_bind(udp, ip, port, flags)` | Bind to local address with IPv4/IPv6 parsing. |
+| `lmk_udp_connect(udp, ip, port)` | Optional connected-UDP peer binding. |
+| `lmk_udp_send_async(...)` / `lmk_udp_send_to_async(...)` | Async datagram send with task resumption support. |
+| `lmk_udp_recv_async(...)` | Receive into a caller-provided arena IoBuffer. |
+| `lmk_udp_recv_alloc_async(thread, ctx, task, udp, cap, flags, &buf)` | Allocates receive buffer from `ctx.localLifetime` and awaits one datagram. |
+| `lmk_udp_request_source_ip(req, out, len)` / `lmk_udp_request_source_port(req, &port)` | Decode source endpoint from completed receive request metadata. |
+| `lmk_udp_close(udp)` | Gracefully close underlying socket handle. |
+
+**Echo snippet** (from `examples/udp_echo_server/`):
+```c
+lmk_IoBuffer* recvBuf = NULL;
+lmk_UvRequest* recvReq = lmk_udp_recv_alloc_async(
+    env->thread, ctx, task, udp, 4096, 0, &recvBuf);
+task->state = lmk_TaskBlocked;
+
+// ... resume after datagram:
+lmk_UvRequest* sendReq = lmk_udp_send_to_async(
+    lifetime, env->thread, ctx, task, udp, recvBuf,
+    (const struct sockaddr*)&recvReq->address);
+```
+
+---
+
 ## Examples
 
 The `examples/` directory contains complete, compilable projects:
@@ -356,6 +428,7 @@ The `examples/` directory contains complete, compilable projects:
 | `examples/console_streaming/` | Fire-and-forget stdout, async stdin read + echo |
 | `examples/dns_resolution/` | Async hostname → IPv4/IPv6 resolution |
 | `examples/tcp_echo_server/` | Multi-client async TCP echo server |
+| `examples/udp_echo_server/` | Single-socket async UDP echo server with local-lifetime receive buffers |
 
 Build all examples with the standard Meson commands:
 ```sh
@@ -364,6 +437,7 @@ meson compile -C build
 ./build/example_console_streaming
 ./build/example_dns_resolution
 ./build/example_tcp_echo_server   # listens on :9000
+./build/example_udp_echo_server   # listens on :9001
 ```
 
 ### Pick the least busy pinned thread
