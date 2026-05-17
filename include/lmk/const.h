@@ -922,6 +922,8 @@ lmk_UvRequest* lmk_uv_getaddrinfo(lmk_Lifetime* lifetime, lmk_Runtime* runtime, 
 lmk_UvRequest* lmk_uv_getnameinfo(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, uv_loop_t* loop, const struct sockaddr* address, int flags);
 void lmk_uv_freeaddrinfo(struct addrinfo* addressInfo);
 
+lmk_UvRequest* lmk_uv_stdin_read(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, uv_tty_t* stdin_handle, lmk_IoBuffer* buffer);
+
 int lmk_uv_handle_close(lmk_UvHandleBase* handle);
 
 /**
@@ -930,7 +932,7 @@ int lmk_uv_handle_close(lmk_UvHandleBase* handle);
  * Helper function used to internally validate whether or not a chunk is actually fine and safe to handle with the Landmark runtime. Basically validates if this
  * was allocated using the Landmark pipeline or not. This validates the address it is given as if it were an actual Landmark Chunk of memory.
  */
-inline uint8_t lmk_mem_validate(void* address) {
+inline static uint8_t lmk_mem_validate(void* address) {
     lmk_Chunk* chunk = (lmk_Chunk*)address;
     return is_not_undefined(chunk) && chunk->$magic0 == LMK_OBJ_MAGIC0 && chunk->$magic1 == LMK_OBJ_MAGIC1 && chunk->$magic2 == LMK_OBJ_MAGIC2;
 }
@@ -942,7 +944,7 @@ inline uint8_t lmk_mem_validate(void* address) {
  * was allocated using the Landmark pipeline or not. This validates the address like as if it is memory referenced by a Chunk as metadata. Basically, memory that
  * would contain user defined information.
  */
-inline uint8_t lmk_alloc_validate(void* address) {
+inline static uint8_t lmk_alloc_validate(void* address) {
     //? Break apart at the seams.
     if (is_undefined(address)) {
         return false;
@@ -961,7 +963,7 @@ inline uint8_t lmk_alloc_validate(void* address) {
  * Utility function used to return the address where we expect the metadata for any chunk of memory allocated using the landmark
  * runtime to be found. Does not validate it so the caller is in charge of doing that.
  */
-inline lmk_Chunk* lmk_alloc_getChunk(void* address) {
+inline static lmk_Chunk* lmk_alloc_getChunk(void* address) {
     char* __readable = (char*)address;
     return (lmk_Chunk*)(__readable - sizeof(lmk_Chunk));
 }
