@@ -69,6 +69,8 @@ struct __lmk_UvTimer;
 struct __lmk_UvSignal;
 struct __lmk_UvFsEvent;
 struct __lmk_UvFsPoll;
+struct __lmk_ReflectProperty;
+struct __lmk_ReflectMethod;
 
 typedef enum {
     lmk_TypeUnsafeAny = 0,
@@ -168,6 +170,7 @@ typedef void (*lmk_ThreadEntryPoint)(void* env);
  */
 typedef void (*lmk_TaskCallback)(struct __lmk_Task* task, void* data);
 typedef void* (*lmk_ExecutionFrame)(void* receiver, struct __lmk_Context parent, va_list args);
+typedef void* (*lmk_ExecutionFrameUnified)(void* optional_receiver, struct __lmk_Context parent_context, ...);
 typedef void* (*lmk_OffloadWork)(void* payload);
 typedef void (*lmk_OffloadComplete)(struct __lmk_Task* task, void* result);
 typedef uint8_t (*lmk_CompleterPoll)(struct __lmk_Completer* completer, struct __lmk_Task* task);
@@ -221,6 +224,33 @@ typedef struct __lmk_Annotation {
     size_t valueLen;
 } lmk_Annotation;
 
+/**
+ * @since 0.0.3
+ * @brief Reflection metadata for a single struct field/property.
+ */
+typedef struct __lmk_ReflectProperty {
+    const char* name;
+    size_t nameLen;
+    const char* typeName;
+    size_t typeNameLen;
+    size_t offset;
+    size_t size;
+    const lmk_Annotation* annotations;
+    size_t annotationCount;
+} lmk_ReflectProperty;
+
+/**
+ * @since 0.0.3
+ * @brief Reflection metadata for a single callable method.
+ */
+typedef struct __lmk_ReflectMethod {
+    const char* name;
+    size_t nameLen;
+    lmk_ExecutionFrameUnified frame;
+    const lmk_Annotation* annotations;
+    size_t annotationCount;
+} lmk_ReflectMethod;
+
 typedef struct __lmk_TypeInfo {
     /**
      * The name of this type.
@@ -249,6 +279,20 @@ typedef struct __lmk_TypeInfo {
      * Number of entries in the annotations array.
      */
     size_t annotationCount;
+
+    /**
+     * @since 0.0.3
+     * Reflection property metadata emitted by the compiler/runtime.
+     */
+    const lmk_ReflectProperty* properties;
+    size_t propertyCount;
+
+    /**
+     * @since 0.0.3
+     * Reflection method metadata emitted by the compiler/runtime.
+     */
+    const lmk_ReflectMethod* methods;
+    size_t methodCount;
 } lmk_Type;
 
 /**
@@ -914,6 +958,52 @@ const lmk_Annotation* lmk_reflect_get_annotation(const lmk_Type* type, const cha
  * list for @p name.  Returns NULL if @p addr is unmanaged or the annotation is absent.
  */
 const lmk_Annotation* lmk_reflect_get_object_annotation(void* addr, const char* name, size_t nameLen);
+
+/**
+ * Attach runtime member metadata for a previously-registered type-table entry.
+ * Property/method arrays are externally owned (typically static compiler output).
+ * Returns 0 on success or a negative UV_E* style error.
+ */
+int lmk_reflect_register_members(int typeId,
+                                 const lmk_ReflectProperty* properties,
+                                 size_t propertyCount,
+                                 const lmk_ReflectMethod* methods,
+                                 size_t methodCount);
+
+size_t lmk_reflect_get_properties(const lmk_Type* type, const lmk_ReflectProperty** outProperties);
+size_t lmk_reflect_get_methods(const lmk_Type* type, const lmk_ReflectMethod** outMethods);
+const lmk_ReflectProperty* lmk_reflect_get_property(const lmk_Type* type, const char* name, size_t nameLen);
+const lmk_ReflectMethod* lmk_reflect_get_method(const lmk_Type* type, const char* name, size_t nameLen);
+
+const lmk_Annotation* lmk_reflect_get_property_annotation(const lmk_ReflectProperty* property,
+                                                          const char* name,
+                                                          size_t nameLen);
+const lmk_Annotation* lmk_reflect_get_method_annotation(const lmk_ReflectMethod* method,
+                                                        const char* name,
+                                                        size_t nameLen);
+
+int lmk_reflect_get_property_value(void* instance,
+                                   const char* fieldName,
+                                   size_t fieldNameLen,
+                                   void* outValue,
+                                   size_t outSize);
+int lmk_reflect_set_property_value(void* instance,
+                                   const char* fieldName,
+                                   size_t fieldNameLen,
+                                   const void* value,
+                                   size_t valueSize);
+void* lmk_reflect_get_property_ptr(void* instance,
+                                   const char* fieldName,
+                                   size_t fieldNameLen,
+                                   size_t* outSize);
+
+void* lmk_reflect_invoke_method(void* instance,
+                                const char* methodName,
+                                size_t methodNameLen,
+                                lmk_Context parentContext,
+                                size_t argCount,
+                                void** args,
+                                int* outStatus);
 
 // For managing memory kind of.
 void* lmk_chunk_alloc(lmk_Lifetime* lifetime, size_t size, int type);
