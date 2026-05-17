@@ -1,5 +1,6 @@
 #include <lmk/const.h>
 #include <stdlib.h>
+#include <string.h>
 #include <strings.h>
 
 static size_t arenaSize = 0;
@@ -367,13 +368,19 @@ void __lmk_lifetime_ledger_insert(lmk_Lifetime* lifetime, uintptr_t start, uintp
     // Grow the ledger if needed (doubling strategy, initial capacity 16).
     if (lifetime->rangeCount >= lifetime->rangeCapacity) {
         size_t newCap = lifetime->rangeCapacity == 0 ? 16 : lifetime->rangeCapacity * 2;
+        // Use temporary pointers so that a partial realloc failure never leaves the struct
+        // with one valid pointer and one dangling pointer.
         uintptr_t* newStarts = (uintptr_t*)realloc(lifetime->rangeStarts, newCap * sizeof(uintptr_t));
-        uintptr_t* newEnds   = (uintptr_t*)realloc(lifetime->rangeEnds,   newCap * sizeof(uintptr_t));
-        if (is_undefined(newStarts) || is_undefined(newEnds)) {
-            // If realloc failed for either, free both to avoid a partial state and return
-            // without recording; the magic-byte fallback still catches obvious corruption.
-            if (is_not_undefined(newStarts)) { free(newStarts); }
-            if (is_not_undefined(newEnds))   { free(newEnds); }
+        if (is_undefined(newStarts)) {
+            // Cannot grow — skip recording; magic-byte validation is the fallback.
+            return;
+        }
+        uintptr_t* newEnds = (uintptr_t*)realloc(lifetime->rangeEnds, newCap * sizeof(uintptr_t));
+        if (is_undefined(newEnds)) {
+            // newStarts was successfully reallocated; keep the existing lifetime->rangeStarts
+            // value valid by restoring it from newStarts (realloc may have moved the block).
+            lifetime->rangeStarts = newStarts;
+            // rangeEnds could not grow — skip recording to avoid a mismatched pair.
             return;
         }
         lifetime->rangeStarts   = newStarts;
@@ -392,11 +399,11 @@ void __lmk_lifetime_ledger_insert(lmk_Lifetime* lifetime, uintptr_t start, uintp
         }
     }
 
-    // Shift everything from lo onward to make room.
+    // Shift everything from lo onward to make room using memmove for efficiency.
     size_t count = lifetime->rangeCount;
-    for (size_t i = count; i > lo; i--) {
-        lifetime->rangeStarts[i] = lifetime->rangeStarts[i - 1];
-        lifetime->rangeEnds[i]   = lifetime->rangeEnds[i - 1];
+    if (lo < count) {
+        memmove(&lifetime->rangeStarts[lo + 1], &lifetime->rangeStarts[lo], (count - lo) * sizeof(uintptr_t));
+        memmove(&lifetime->rangeEnds[lo + 1],   &lifetime->rangeEnds[lo],   (count - lo) * sizeof(uintptr_t));
     }
 
     lifetime->rangeStarts[lo] = start;

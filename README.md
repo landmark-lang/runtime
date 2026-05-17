@@ -121,8 +121,10 @@ The reflection layer builds directly on the pruned chunk header and the runtime 
 
 ```c
 typedef struct __lmk_Annotation {
-    const char* name;   size_t nameLen;   // annotation name (not NUL-terminated)
-    const char* value;  size_t valueLen;  // optional value string, NULL if absent
+    const char* name;    /* annotation name (not NUL-terminated) */
+    size_t      nameLen;
+    const char* value;   /* optional value string; NULL if absent */
+    size_t      valueLen;
 } lmk_Annotation;
 ```
 
