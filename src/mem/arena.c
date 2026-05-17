@@ -67,7 +67,7 @@ static void lmk_arena_destroy(lmk_Arena *arena) {
 
         // Then we move forward.
         if (is_not_undefined(chunk->deallocator)) {
-            chunk->deallocator(chunk->$this);
+            chunk->deallocator(lmk_chunk_data(chunk));
         }
     }
 
@@ -107,7 +107,6 @@ lmk_Chunk *lmk_arena_allocChunk(lmk_Arena *arena, size_t size, int type) {
     // Set the other values.
     mem->$size = size;
     mem->$type = type;
-    mem->$this = (void *)(data + sizeof(lmk_Chunk));
 
     // Now, the empty parameters.
     mem->deallocator = null;
@@ -120,7 +119,7 @@ lmk_Chunk *lmk_arena_allocChunk(lmk_Arena *arena, size_t size, int type) {
 }
 
 void *lmk_arena_alloc(lmk_Arena *arena, size_t size, int type) {
-    return lmk_arena_allocChunk(arena, size, type)->$this;
+    return lmk_chunk_data(lmk_arena_allocChunk(arena, size, type));
 }
 
 void *lmk_arena_realloc(lmk_Arena *arena, void *mem, size_t size) {
@@ -140,7 +139,7 @@ void *lmk_arena_realloc(lmk_Arena *arena, void *mem, size_t size) {
     //? Since we can be fine...
     void *result = lmk_arena_alloc(arena, size, chunk->$type);
     size_t copySize = chunk->$size < size ? chunk->$size : size;
-    memcpy(result, chunk->$this, copySize);
+    memcpy(result, lmk_chunk_data(chunk), copySize);
 
     //? Return this.
     return result;

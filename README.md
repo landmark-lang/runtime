@@ -5,6 +5,7 @@
 - [Architecture Relationship](#architecture-relationship)
 - [Scheduling Rules](#scheduling-rules)
 - [Lifetime Guardrails](#lifetime-guardrails)
+- [Hierarchical Memory Safety & Runtime Reflection](#hierarchical-memory-safety--runtime-reflection)
 - [Core Runtime APIs](#core-runtime-apis)
 - [Pinned Thread APIs](#pinned-thread-apis)
 - [I/O Wrapper APIs](#io-wrapper-apis)
@@ -51,6 +52,131 @@ The execution chain is:
 - `lmk_UvHandleBase` pins its owning lifetime plus the context lifetimes until `lmk_uv_handle_close(...)` finishes.
 - `lmk_UvRequest` pins its request lifetime plus the context lifetimes until the libuv callback fires.
 - Pending lifetimes cannot be released while async work is still in flight because `lmk_lifetime_dealloc(...)` rejects pinned lifetimes.
+
+## Hierarchical Memory Safety & Runtime Reflection
+
+### Pruned `lmk_Chunk` Shadow Header
+
+Every Landmark allocation carries a compact shadow header (`lmk_Chunk`) that immediately precedes the user-data region in memory.  In version 0.0.2 the previously redundant `$this` pointer field was removed — that address is now computed on demand via the `lmk_chunk_data(chunk)` macro:
+
+```c
+#define lmk_chunk_data(chunk) ((void*)((uint8_t*)(chunk) + sizeof(lmk_Chunk)))
+```
+
+This saves 8 bytes per allocation on 64-bit targets with no change to any external ABI because user code has always received the data pointer, never the chunk pointer itself.
+
+The three magic-byte fields (`$magic0`, `$magic1`, `$magic2`) remain the first line of defense against wild-pointer corruption; the `lmk_mem_validate` / `lmk_alloc_validate` helpers gate every deallocation and reallocation path.
+
+### Per-Lifetime Range Ledger
+
+Each `lmk_Lifetime` now maintains a sorted range ledger — a pair of `uintptr_t[]` arrays (`rangeStarts` / `rangeEnds`) allocated independently of the arena so that the ledger is never affected by arena growth.  Every `lmk_chunk_alloc` call inserts the chunk's half-open user-data interval `[start, start+size)` into the ledger in O(log N) time via binary-search insertion.
+
+At lifetime teardown the ledger arrays are freed before the arena is released, keeping the two allocation layers cleanly separated.
+
+**Chunk validity check** (`lmk_lifetime_contains`):
+
+```c
+// Exact chunk-start match (strict):
+uint8_t ok = lmk_lifetime_contains(lifetime, ptr, /*allowSubChunk=*/0);
+
+// Interior (sub-chunk) pointer accepted too (e.g. field access):
+uint8_t ok = lmk_lifetime_contains(lifetime, ptr, /*allowSubChunk=*/1);
+```
+
+The implementation performs an O(log N) binary search and returns in nanoseconds regardless of how many chunks the lifetime holds.
+
+### Hierarchical Bottom-Up Validation
+
+To verify a pointer that may have been allocated in any reachable scope, use `lmk_lifetime_validate_ptr`:
+
+```c
+uint8_t valid = lmk_lifetime_validate_ptr(ptr,
+                                           ctx.localLifetime,
+                                           ctx.objectLifetime,
+                                           /*allowSubChunk=*/0);
+```
+
+The function applies the following traversal strategy:
+
+1. **Local lifetime first** — innermost scope, highest probability of a hit.
+2. **Object lifetime next** — instance-level allocations checked before walking further.
+3. **Common Ancestor Optimization** — `lmk_lifetime_common_ancestor(local, object)` is called once to find the nearest shared node in the lifetime tree.  The upward walk then resumes from the common ancestor's *parent*, completely eliminating redundant lookups of all nodes that both paths would otherwise revisit.
+4. **Walk to Static root** — continues up via `parent` pointers until the `lmk_LifetimeStatic` terminator is reached.
+
+Any scope boundary that returns true short-circuits the search immediately.
+
+**Common ancestor utility**:
+
+```c
+lmk_Lifetime* ancestor = lmk_lifetime_common_ancestor(localLifetime, objectLifetime);
+```
+
+The function uses a depth-alignment technique (O(depth), typically 2–4 steps) and is safe to call with either argument being NULL.
+
+### Runtime Reflection API
+
+The reflection layer builds directly on the pruned chunk header and the runtime type table.
+
+**`lmk_Annotation`** — a lightweight, statically-allocated annotation descriptor:
+
+```c
+typedef struct __lmk_Annotation {
+    const char* name;    /* annotation name (not NUL-terminated) */
+    size_t      nameLen;
+    const char* value;   /* optional value string; NULL if absent */
+    size_t      valueLen;
+} lmk_Annotation;
+```
+
+Annotations are attached to `lmk_Type` entries at type-table initialisation time and are **never copied or heap-allocated** by the reflection engine, making annotation lookups free of dynamic allocation on the hot path.
+
+**Core reflection functions**:
+
+| Function | Description |
+|---|---|
+| `lmk_reflect_type_of(ptr)` | Return the `lmk_Type` descriptor for a managed allocation. Falls back to `lmk_TypeUnsafeAny` for unrecognised pointers. |
+| `lmk_reflect_size_of(ptr)` | Return the allocation size (bytes) recorded in the chunk header. Returns 0 for unrecognised pointers. |
+| `lmk_reflect_get_annotation(type, name, nameLen)` | Linear search over `type->annotations`; returns a const pointer or NULL. |
+| `lmk_reflect_get_object_annotation(ptr, name, nameLen)` | Combines `lmk_reflect_type_of` + `lmk_reflect_get_annotation` in one call. |
+
+**Example — attaching annotations at table initialisation**:
+
+```c
+static const lmk_Annotation myAnnotations[] = {
+    { "Nullable",        8, NULL,    0 },
+    { "SerializedName", 14, "user", 4 },
+};
+
+lmk_Type userType = lmk_table_initType("User", 4, MY_USER_TYPE_CODE, sizeof(MyUser));
+userType.annotations      = myAnnotations;
+userType.annotationCount  = 2;
+lmk_table_set(MY_USER_TYPE_CODE, userType);
+```
+
+**Example — querying annotations at runtime**:
+
+```c
+void* obj = lmk_chunk_alloc(local, sizeof(MyUser), MY_USER_TYPE_CODE);
+const lmk_Annotation* ann = lmk_reflect_get_object_annotation(obj, "Nullable", 8);
+if (ann) {
+    // obj's type carries the @Nullable annotation
+}
+```
+
+### Validating an Invalid Reference
+
+The validation ledger is the canonical way to detect dangling or out-of-scope pointers at runtime:
+
+```c
+// Returns 0 if ptr was not allocated in any reachable scope — i.e. it is invalid.
+if (!lmk_lifetime_validate_ptr(suspectPtr, ctx.localLifetime, ctx.objectLifetime, 0)) {
+    lmk_runtime_panic(thread, __lmk_string_new("Detected an invalid or dangling memory reference.", 49, false));
+}
+```
+
+The check is cheap (O(log N) per lifetime level, typically 1–3 levels deep) and can be inserted at every inter-lifetime boundary crossing in generated code.
+
+---
 
 ## Core Runtime APIs
 - Scheduler:

@@ -198,6 +198,29 @@ typedef struct __lmk_String {
     uint8_t* data;
 } lmk_String;
 
+/**
+ * @since 0.0.2
+ * @brief A single Java-style runtime annotation attached to a type, struct property, or function.
+ *
+ * Annotations are statically allocated (e.g. as compile-time constants) and therefore carry
+ * const pointers.  The reflection engine never owns or copies annotation data — it only references it.
+ */
+typedef struct __lmk_Annotation {
+    /**
+     * The annotation name, e.g. "Nullable", "Deprecated", "SerializedName".
+     * Not NUL-terminated by convention; use nameLen for safe access.
+     */
+    const char* name;
+    size_t nameLen;
+
+    /**
+     * Optional annotation value string, e.g. the new-name argument for "@Deprecated(replacement)".
+     * NULL when the annotation carries no value.  Not NUL-terminated; use valueLen.
+     */
+    const char* value;
+    size_t valueLen;
+} lmk_Annotation;
+
 typedef struct __lmk_TypeInfo {
     /**
      * The name of this type.
@@ -213,6 +236,19 @@ typedef struct __lmk_TypeInfo {
      * The expected size of every instance of this type.
      */
     size_t size;
+
+    /**
+     * @since 0.0.2
+     * Pointer to a statically-allocated array of annotations applied to this type.
+     * NULL when there are no annotations.  The reflection engine never frees this pointer.
+     */
+    const lmk_Annotation* annotations;
+
+    /**
+     * @since 0.0.2
+     * Number of entries in the annotations array.
+     */
+    size_t annotationCount;
 } lmk_Type;
 
 /**
@@ -260,6 +296,9 @@ typedef struct __lmk_Arena {
  * One of the more opaque and lower level types in the Landmark runtime. You would only see this when you are working with creating a memory allocator.
  * It is what the implementation agnostic memory allocation function ACTUALLY works with. It is also the foundation behind runtime reflection in Landmark
  * and how we would get (or at leas try to get) a lot of reusability in C.
+ *
+ * The user-data region immediately follows this header in memory; use lmk_chunk_data(chunk) to obtain its address rather than storing a
+ * redundant pointer inside the header itself.
  */
 typedef struct __lmk_Chunk {
     /**
@@ -272,12 +311,6 @@ typedef struct __lmk_Chunk {
      * Second magic byte.
      */
     uint8_t $magic1;
-
-    /**
-     * A pointer to the chunk of memory that this Droppable represents. Well... this is supposed to be for easy access. This also means that we
-     * can just terminate the program when this is not the expected value too.
-     */
-    void* $this;
 
     /**
      * The third and last entry that is used to confirm whether or not memory was allocated by Landmark. Which is fair.
@@ -388,6 +421,20 @@ typedef struct __lmk_Lifetime {
      * Whether this lifetime is still valid for allocations/references.
      */
     atomic_uchar alive;
+
+    /**
+     * Per-lifetime chunk range ledger for fast hierarchical pointer validation.
+     *
+     * rangeStarts[i] and rangeEnds[i] define the half-open address interval [start, end) of the
+     * i-th allocated chunk (user-data region).  The array is kept in strictly ascending order of
+     * rangeStarts so that a binary search can answer "does this lifetime own this pointer?" in
+     * O(log N) time.  Both arrays are allocated with plain malloc/realloc so they are always
+     * separate from the arena they describe, preventing circular dependency.
+     */
+    uintptr_t* rangeStarts;
+    uintptr_t* rangeEnds;
+    size_t rangeCount;
+    size_t rangeCapacity;
 } lmk_Lifetime;
 
 /**
@@ -776,11 +823,97 @@ void lmk_arena_deallocate(lmk_Arena* arena);
 lmk_Chunk* lmk_arena_allocChunk(lmk_Arena* arena, size_t size, int type);
 void lmk_mem_dealloc(lmk_Chunk* chunk);
 
+/**
+ * @since 0.0.2
+ * @brief Find the nearest common ancestor of two lifetimes in the parent-ownership tree.
+ *
+ * Both lifetimes are walked toward the Static root.  The first node that appears in both
+ * ancestry chains is returned.  Returns NULL only if neither lifetime shares any parent
+ * (which cannot happen in a well-formed Landmark program because all lifetime trees are
+ * rooted at the Static lifetime).
+ *
+ * This function is the foundation of the "Common Ancestor Optimization": when validating a
+ * pointer that might belong to either a Local or an Object lifetime, callers can compute the
+ * LCA once and then perform a single upward traversal starting from it rather than two
+ * independent walks that would redundantly traverse shared ancestors.
+ */
+lmk_Lifetime* lmk_lifetime_common_ancestor(lmk_Lifetime* a, lmk_Lifetime* b);
+
+/**
+ * @since 0.0.2
+ * @brief Test whether a specific lifetime directly owns the given pointer.
+ *
+ * Performs a O(log N) binary-search over the per-lifetime range ledger to check whether
+ * @p ptr is the start address of a valid chunk allocated inside @p lifetime.
+ * If @p allowSubChunk is non-zero the check is relaxed: a pointer that falls anywhere
+ * within an existing chunk's user-data region also passes.
+ *
+ * Does NOT walk up the parent chain — use lmk_lifetime_validate_ptr for hierarchical lookup.
+ */
+uint8_t lmk_lifetime_contains(lmk_Lifetime* lifetime, const void* ptr, uint8_t allowSubChunk);
+
+/**
+ * @since 0.0.2
+ * @brief Hierarchical pointer validity check across the full lifetime scope tree.
+ *
+ * Implements a bottom-up traversal strategy:
+ *  1. Check @p localLifetime first (innermost scope).
+ *  2. Check @p objectLifetime next.
+ *  3. Walk up via the parent pointer until the Static root is reached.
+ *
+ * When both @p localLifetime and @p objectLifetime are provided, their common ancestor is
+ * computed once (lmk_lifetime_common_ancestor) so that the shared prefix of the parent chain
+ * is only traversed a single time, eliminating redundant validation hops on the hot path.
+ *
+ * @param ptr           Pointer to validate (user-data address, not chunk header).
+ * @param localLifetime The Local lifetime for the current frame, or NULL.
+ * @param objectLifetime The Object lifetime for the current frame, or NULL.
+ * @param allowSubChunk Non-zero to accept interior (sub-chunk) pointers in addition to
+ *                      exact chunk start addresses.
+ * @return Non-zero if @p ptr is valid within any reachable lifetime.
+ */
+uint8_t lmk_lifetime_validate_ptr(const void* ptr, lmk_Lifetime* localLifetime, lmk_Lifetime* objectLifetime, uint8_t allowSubChunk);
+
 // For managing the type table.
 void lmk_table_init(size_t capacity);
 void lmk_table_set(int position, lmk_Type type);
 lmk_Type lmk_table_initType(const char* alias, int length, int code, size_t size);
 lmk_Type lmk_table_typeOf(void* addr);
+
+/**
+ * @since 0.0.2
+ * @brief Runtime reflection API — built on top of the pruned lmk_Chunk shadow header.
+ *
+ * All functions below are safe to call on any pointer produced by lmk_chunk_alloc.
+ * Passing an unrecognised pointer (one whose backing chunk fails magic-byte validation)
+ * causes lmk_reflect_type_of / lmk_reflect_size_of to return sentinel values rather than
+ * panicking, making them safe to use in defensive assertions without crashing production code.
+ */
+
+/**
+ * Return the lmk_Type descriptor for the object at @p addr.
+ * Falls back to lmk_TypeUnsafeAny if @p addr is not a Landmark-managed allocation.
+ */
+lmk_Type lmk_reflect_type_of(void* addr);
+
+/**
+ * Return the allocation size (bytes of user data, excluding the chunk header) for the object
+ * at @p addr.  Returns 0 for unrecognised pointers.
+ */
+size_t lmk_reflect_size_of(void* addr);
+
+/**
+ * Search the annotation list of @p type for an annotation whose name matches @p name
+ * (compared by length then byte content; not NUL-terminated).
+ * Returns a pointer to the matching lmk_Annotation entry, or NULL if not found.
+ */
+const lmk_Annotation* lmk_reflect_get_annotation(const lmk_Type* type, const char* name, size_t nameLen);
+
+/**
+ * Convenience wrapper: look up the runtime type of @p addr and then search its annotation
+ * list for @p name.  Returns NULL if @p addr is unmanaged or the annotation is absent.
+ */
+const lmk_Annotation* lmk_reflect_get_object_annotation(void* addr, const char* name, size_t nameLen);
 
 // For managing memory kind of.
 void* lmk_chunk_alloc(lmk_Lifetime* lifetime, size_t size, int type);
@@ -925,6 +1058,14 @@ void lmk_uv_freeaddrinfo(struct addrinfo* addressInfo);
 lmk_UvRequest* lmk_uv_stdin_read(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, uv_tty_t* stdin_handle, lmk_IoBuffer* buffer);
 
 int lmk_uv_handle_close(lmk_UvHandleBase* handle);
+
+/**
+ * @since 0.0.2
+ *
+ * Return the address of the user-data region that immediately follows a lmk_Chunk header.
+ * This replaces the former `$this` field that was stored redundantly inside the header.
+ */
+#define lmk_chunk_data(chunk) ((void*)((uint8_t*)(chunk) + sizeof(lmk_Chunk)))
 
 /**
  * @since 0.0.1

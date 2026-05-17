@@ -1,5 +1,6 @@
 #include <lmk/const.h>
 #include <stdlib.h>
+#include <string.h>
 #include <strings.h>
 
 static size_t arenaSize = 0;
@@ -55,6 +56,12 @@ lmk_Lifetime* lmk_lifetime_newClass(lmk_Thread* thread, lmk_LifetimeClass klass,
     lifetime->parent = parent;
     atomic_init(&lifetime->pinCount, 0);
     atomic_init(&lifetime->alive, true);
+
+    // Range ledger: start with no capacity; the first allocation will grow it.
+    lifetime->rangeStarts = null;
+    lifetime->rangeEnds = null;
+    lifetime->rangeCount = 0;
+    lifetime->rangeCapacity = 0;
 
     // Return this one.
     return lifetime;
@@ -166,6 +173,18 @@ void lmk_lifetime_dealloc(lmk_Lifetime* lifetime) {
         // Move forward afterwards.
         child = next;
     }
+
+    // Release the range ledger — always heap-allocated independently of the arena.
+    if (is_not_undefined(lifetime->rangeStarts)) {
+        free(lifetime->rangeStarts);
+        lifetime->rangeStarts = null;
+    }
+    if (is_not_undefined(lifetime->rangeEnds)) {
+        free(lifetime->rangeEnds);
+        lifetime->rangeEnds = null;
+    }
+    lifetime->rangeCount = 0;
+    lifetime->rangeCapacity = 0;
 
     // Deallocate the memory used by this lifetime itself.
     lmk_libc_free(lifetime);
@@ -313,7 +332,6 @@ lmk_Chunk* lmk_mem_alloc(size_t size, int type) {
     // Set the other values.
     mem->$size = size;
     mem->$type = type;
-    mem->$this = (void*)(((char*)mem) + sizeof(lmk_Chunk));
 
     // Now, the empty parameters.
     mem->deallocator = null;
@@ -333,9 +351,180 @@ void lmk_mem_dealloc(lmk_Chunk* chunk) {
 
     //! Invoke the deallocator if any one is configured.
     if (is_not_undefined(chunk->deallocator)) {
-        chunk->deallocator(chunk->$this);
+        chunk->deallocator(lmk_chunk_data(chunk));
     }
 
     // Let all of this go.
     lmk_libc_free(chunk);
+}
+
+/* ---------------------------------------------------------------------------
+ * Internal helper: insert a [start, end) range into the lifetime's sorted
+ * range ledger.  The ledger is a plain heap-allocated pair of uintptr_t[]
+ * arrays managed outside the arena so that it remains valid while the arena
+ * itself is being interrogated.
+ * --------------------------------------------------------------------------- */
+void __lmk_lifetime_ledger_insert(lmk_Lifetime* lifetime, uintptr_t start, uintptr_t end) {
+    // Grow the ledger if needed (doubling strategy, initial capacity 16).
+    if (lifetime->rangeCount >= lifetime->rangeCapacity) {
+        size_t newCap = lifetime->rangeCapacity == 0 ? 16 : lifetime->rangeCapacity * 2;
+        // Use temporary pointers so that a partial realloc failure never leaves the struct
+        // with one valid pointer and one dangling pointer.
+        uintptr_t* newStarts = (uintptr_t*)realloc(lifetime->rangeStarts, newCap * sizeof(uintptr_t));
+        if (is_undefined(newStarts)) {
+            // Cannot grow — skip recording; magic-byte validation is the fallback.
+            return;
+        }
+        uintptr_t* newEnds = (uintptr_t*)realloc(lifetime->rangeEnds, newCap * sizeof(uintptr_t));
+        if (is_undefined(newEnds)) {
+            // newStarts was successfully reallocated; keep the existing lifetime->rangeStarts
+            // value valid by restoring it from newStarts (realloc may have moved the block).
+            lifetime->rangeStarts = newStarts;
+            // rangeEnds could not grow — skip recording to avoid a mismatched pair.
+            return;
+        }
+        lifetime->rangeStarts   = newStarts;
+        lifetime->rangeEnds     = newEnds;
+        lifetime->rangeCapacity = newCap;
+    }
+
+    // Find insertion point via binary search to maintain ascending order.
+    size_t lo = 0, hi = lifetime->rangeCount;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (lifetime->rangeStarts[mid] < start) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+
+    // Shift everything from lo onward to make room using memmove for efficiency.
+    size_t count = lifetime->rangeCount;
+    if (lo < count) {
+        memmove(&lifetime->rangeStarts[lo + 1], &lifetime->rangeStarts[lo], (count - lo) * sizeof(uintptr_t));
+        memmove(&lifetime->rangeEnds[lo + 1],   &lifetime->rangeEnds[lo],   (count - lo) * sizeof(uintptr_t));
+    }
+
+    lifetime->rangeStarts[lo] = start;
+    lifetime->rangeEnds[lo]   = end;
+    lifetime->rangeCount++;
+}
+
+/* ---------------------------------------------------------------------------
+ * Public API: lmk_lifetime_contains
+ * --------------------------------------------------------------------------- */
+uint8_t lmk_lifetime_contains(lmk_Lifetime* lifetime, const void* ptr, uint8_t allowSubChunk) {
+    if (is_undefined(lifetime) || is_undefined(ptr)) {
+        return false;
+    }
+
+    uintptr_t addr = (uintptr_t)ptr;
+    size_t count = lifetime->rangeCount;
+    uintptr_t* starts = lifetime->rangeStarts;
+    uintptr_t* ends   = lifetime->rangeEnds;
+
+    if (count == 0 || is_undefined(starts)) {
+        return false;
+    }
+
+    // Binary search for the last entry whose start <= addr.
+    size_t lo = 0, hi = count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (starts[mid] <= addr) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+
+    // lo is now the index one past the last entry with start <= addr.
+    if (lo == 0) {
+        return false;
+    }
+    size_t idx = lo - 1;
+
+    if (starts[idx] == addr) {
+        // Exact chunk-start match — always valid.
+        return true;
+    }
+
+    // Interior pointer: only accept when allowSubChunk is set.
+    return allowSubChunk && addr < ends[idx];
+}
+
+/* ---------------------------------------------------------------------------
+ * Public API: lmk_lifetime_common_ancestor
+ * --------------------------------------------------------------------------- */
+lmk_Lifetime* lmk_lifetime_common_ancestor(lmk_Lifetime* a, lmk_Lifetime* b) {
+    if (is_undefined(a)) { return b; }
+    if (is_undefined(b)) { return a; }
+    if (a == b)          { return a; }
+
+    // Count the depth of each lifetime to the static root so we can align them.
+    size_t depthA = 0, depthB = 0;
+    for (lmk_Lifetime* p = a; is_not_undefined(p); p = p->parent) { depthA++; }
+    for (lmk_Lifetime* p = b; is_not_undefined(p); p = p->parent) { depthB++; }
+
+    // Advance the deeper one up so both are at the same depth.
+    lmk_Lifetime* pa = a;
+    lmk_Lifetime* pb = b;
+    while (depthA > depthB) { pa = pa->parent; depthA--; }
+    while (depthB > depthA) { pb = pb->parent; depthB--; }
+
+    // Walk both up together until they meet.
+    while (is_not_undefined(pa) && pa != pb) {
+        pa = pa->parent;
+        pb = pb->parent;
+    }
+    return pa;
+}
+
+/* ---------------------------------------------------------------------------
+ * Public API: lmk_lifetime_validate_ptr
+ *
+ * Bottom-up traversal with Common Ancestor Optimization:
+ *  - Check localLifetime first (innermost scope).
+ *  - Check objectLifetime next.
+ *  - Compute the common ancestor of both to avoid re-traversing the shared
+ *    prefix of the parent chain.
+ *  - Walk from the common ancestor (or from the deeper of the two checked
+ *    lifetimes) up to the Static root.
+ * --------------------------------------------------------------------------- */
+uint8_t lmk_lifetime_validate_ptr(const void* ptr, lmk_Lifetime* localLifetime, lmk_Lifetime* objectLifetime, uint8_t allowSubChunk) {
+    if (is_undefined(ptr)) {
+        return false;
+    }
+
+    // 1. Innermost scope first.
+    if (is_not_undefined(localLifetime) && lmk_lifetime_contains(localLifetime, ptr, allowSubChunk)) {
+        return true;
+    }
+
+    // 2. Object lifetime.
+    if (is_not_undefined(objectLifetime) && lmk_lifetime_contains(objectLifetime, ptr, allowSubChunk)) {
+        return true;
+    }
+
+    // 3. Walk the parent chain starting at the common ancestor to avoid
+    //    redundant traversal over the shared prefix of the two lifetime trees.
+    lmk_Lifetime* ancestor = lmk_lifetime_common_ancestor(localLifetime, objectLifetime);
+
+    // Skip past the ancestor itself if we already implicitly checked it through
+    // one of the direct lifetime checks above; begin walking from its parent.
+    lmk_Lifetime* cursor = is_not_undefined(ancestor) ? ancestor->parent : null;
+
+    while (is_not_undefined(cursor)) {
+        if (lmk_lifetime_contains(cursor, ptr, allowSubChunk)) {
+            return true;
+        }
+        // Static lifetime has no parent — stop here.
+        if (cursor->klass == lmk_LifetimeStatic) {
+            break;
+        }
+        cursor = cursor->parent;
+    }
+
+    return false;
 }
