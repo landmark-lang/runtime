@@ -2,7 +2,7 @@
 #include <stdlib.h>
 #include <strings.h>
 
-static size_t arenaSize = -1;
+static size_t arenaSize = 0;
 
 static size_t getArenaSize() {
     size_t length = 512;
@@ -29,13 +29,17 @@ static size_t getArenaSize() {
 }
 
 lmk_Lifetime* lmk_lifetime_new(lmk_Thread* thread, uint8_t isArena) {
+    return lmk_lifetime_newClass(thread, isArena, lmk_LifetimeLocal, null);
+}
+
+lmk_Lifetime* lmk_lifetime_newClass(lmk_Thread* thread, uint8_t isArena, lmk_LifetimeClass klass, lmk_Lifetime* parent) {
     //? If the arena size is still unknown....
-    if (arenaSize == -1) {
+    if (arenaSize == 0) {
         arenaSize = getArenaSize();
     }
 
     //? Now, create the lifetime.
-    lmk_Lifetime* lifetime = (lmk_Lifetime*)malloc(sizeof(lmk_Lifetime));
+    lmk_Lifetime* lifetime = (lmk_Lifetime*)lmk_libc_malloc(sizeof(lmk_Lifetime));
 
     // This is fair enough.
     lifetime->head = null;
@@ -47,6 +51,10 @@ lmk_Lifetime* lmk_lifetime_new(lmk_Thread* thread, uint8_t isArena) {
     lifetime->group = null;
     lifetime->arena = null;
     lifetime->thread = thread;
+    lifetime->klass = klass;
+    lifetime->parent = parent;
+    lifetime->pinCount = 0;
+    lifetime->alive = true;
 
     //? If this is arena allocated...
     if (isArena) {
@@ -55,6 +63,35 @@ lmk_Lifetime* lmk_lifetime_new(lmk_Thread* thread, uint8_t isArena) {
 
     // Return this one.
     return lifetime;
+}
+
+lmk_Lifetime* lmk_lifetime_root(lmk_Lifetime* lifetime) {
+    lmk_Lifetime* current = lifetime;
+    while (is_not_undefined(current) && is_not_undefined(current->parent)) {
+        current = current->parent;
+    }
+    return current;
+}
+
+void lmk_lifetime_pin(lmk_Lifetime* lifetime) {
+    if (is_undefined(lifetime)) {
+        return;
+    }
+    lifetime->pinCount += 1;
+}
+
+void lmk_lifetime_unpin(lmk_Lifetime* lifetime) {
+    if (is_undefined(lifetime) || lifetime->pinCount == 0) {
+        return;
+    }
+    lifetime->pinCount -= 1;
+}
+
+uint8_t lmk_lifetime_canRelease(lmk_Lifetime* lifetime) {
+    if (is_undefined(lifetime)) {
+        return true;
+    }
+    return lifetime->pinCount == 0;
 }
 
 void lmk_lifetime_group(lmk_Lifetime* lifetime, lmk_Lifetime* other) {
@@ -83,6 +120,12 @@ void lmk_lifetime_dealloc(lmk_Lifetime* lifetime) {
         return;
     }
 
+    if (!lmk_lifetime_canRelease(lifetime)) {
+        lmk_runtime_panic(lifetime->thread, __lmk_string_new("Attempted to deallocate a pinned lifetime while async tasks still reference it.", 78, false));
+    }
+
+    lifetime->alive = false;
+
     //? If this was not configured to use arena allocation.
     if (is_undefined(lifetime->arena)) {
         // Continue.
@@ -110,15 +153,16 @@ void lmk_lifetime_dealloc(lmk_Lifetime* lifetime) {
 
     // While child is not null...
     while (is_not_undefined(child)) {
+        lmk_Lifetime* next = child->next;
         // This is fine too.
         lmk_lifetime_dealloc(child);
 
         // Move forward afterwards.
-        child = child->next;
+        child = next;
     }
 
     // Deallocate the memory used by this lifetime itself.
-    free(lifetime);
+    lmk_libc_free(lifetime);
 }
 
 void lmk_lifetime_append(lmk_Lifetime* lifetime, void* address) {
@@ -185,9 +229,21 @@ void lmk_lifetime_remove(lmk_Lifetime* lifetime, void* address) {
     lifetime->length -= 1;
 
     // Adjust this out of existence.
-    chunk->previous->next = chunk->next;
-    chunk->next->previous = chunk->previous;
+    if (is_not_undefined(chunk->previous)) {
+        chunk->previous->next = chunk->next;
+    } else {
+        lifetime->head = chunk->next;
+    }
+
+    if (is_not_undefined(chunk->next)) {
+        chunk->next->previous = chunk->previous;
+    } else {
+        lifetime->tail = chunk->previous;
+    }
+
     chunk->lifetime = null;
+    chunk->next = null;
+    chunk->previous = null;
 }
 
 void lmk_lifetime_move(lmk_Lifetime* destination, void* address) {
@@ -209,8 +265,17 @@ void lmk_lifetime_move(lmk_Lifetime* destination, void* address) {
     lifetime->length -= 1;
 
     // Adjust this out of existence.
-    chunk->previous->next = chunk->next;
-    chunk->next->previous = chunk->previous;
+    if (is_not_undefined(chunk->previous)) {
+        chunk->previous->next = chunk->next;
+    } else {
+        lifetime->head = chunk->next;
+    }
+
+    if (is_not_undefined(chunk->next)) {
+        chunk->next->previous = chunk->previous;
+    } else {
+        lifetime->tail = chunk->previous;
+    }
 
     //? Now, append it to destination...
     if (is_undefined(destination->head)) {

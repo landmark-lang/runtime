@@ -33,7 +33,7 @@ static void __lmk_run_main(uv_idle_t* mainFn) {
 int main(int argc, char** args) {
     // First, set up the program arguments and all other variables that might be used in this function and during the
     // ENTIRE lifetime of the application.
-    __static = lmk_lifetime_new(null, true);
+    __static = lmk_lifetime_newClass(null, true, lmk_LifetimeStatic, null);
     $mainThread = __lmk_thread_initPrimary();
     __static->thread = $mainThread;
     $typeTable = __lmk_chunk_alloc(sizeof(lmk_TypeTable));
@@ -45,6 +45,7 @@ int main(int argc, char** args) {
     args = uv_setup_args(argc, args);
 
     // Execute the contents of this thread.
+    lmk_task_pool_init(2048);
     lmk_thread_setup($mainThread);
 
     // Run the program entry point.
@@ -57,7 +58,12 @@ int main(int argc, char** args) {
     int result = uv_run($mainThread->eventLoop, UV_RUN_DEFAULT);
 
     // After running the event loop, clean up all memory that was allocated while it was still up and running.
+    lmk_runtime_shutdown($mainThread->runtime);
+    while (uv_loop_alive($mainThread->eventLoop)) {
+        uv_run($mainThread->eventLoop, UV_RUN_NOWAIT);
+    }
     uv_loop_close($mainThread->eventLoop);
+    lmk_task_pool_deinit();
     lmk_lifetime_dealloc(__static);
     __static = null;
 

@@ -9,6 +9,18 @@
 extern uint8_t onPanic(void* error);
 
 static void __lmk_thread_dumpCallStack(lmk_CallStack* stack) {
+    if (is_undefined(stack) || stack->current == (size_t)-1) {
+        return;
+    }
+
+    for (size_t i = stack->current + 1; i > 0; i--) {
+        lmk_Context* context = &stack->data[i - 1];
+        if (is_undefined(context->filename) || is_undefined(context->function)) {
+            continue;
+        }
+
+        fprintf(stderr, "  at %s (%s:%zu:%zu)\n", context->function->data, context->filename->data, context->line, context->column);
+    }
 }
 
 void lmk_runtime_panic(lmk_Thread* isolate, lmk_String* str) {
