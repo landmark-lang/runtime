@@ -16,11 +16,19 @@ typedef struct __lmk_CompleterTaskData {
     void* userData;
 } lmk_CompleterTaskData;
 
+typedef struct __lmk_GlobalTaskQueue {
+    uv_mutex_t lock;
+    lmk_Task* head;
+    lmk_Task* tail;
+    atomic_uchar ready;
+} lmk_GlobalTaskQueue;
+
 static lmk_TaskPoolBlock* $taskPoolBlocks = null;
 static lmk_Task* $taskPoolFree = null;
 static size_t $taskPoolBlockSize = 1024;
 static uv_mutex_t $taskPoolLock;
 static atomic_uchar $taskPoolLockReady = false;
+static lmk_GlobalTaskQueue $globalQueue = {0};
 
 static void __lmk_task_pool_ensure_lock(void) {
     uint8_t expected = false;
@@ -34,13 +42,27 @@ static void __lmk_task_pool_ensure_lock(void) {
     }
 }
 
+static void __lmk_global_queue_ensure(void) {
+    uint8_t expected = false;
+    if (atomic_compare_exchange_strong_explicit(
+            &$globalQueue.ready,
+            &expected,
+            true,
+            memory_order_acq_rel,
+            memory_order_relaxed)) {
+        uv_mutex_init(&$globalQueue.lock);
+    }
+}
+
 #ifdef LMK_RUNTIME_BENCH
 typedef struct __lmk_RuntimeBench {
     atomic_ullong enqueueCount;
     atomic_ullong dequeueCount;
+    atomic_ullong stealCount;
     atomic_ullong spawnCount;
     atomic_ullong enqueueNs;
     atomic_ullong dequeueNs;
+    atomic_ullong stealNs;
     atomic_ullong spawnNs;
 } lmk_RuntimeBench;
 
@@ -55,25 +77,23 @@ static inline uint64_t __lmk_runtime_clock_now_ns(void) {
 static void __lmk_runtime_bench_dump(void) {
     const unsigned long long enqueueCount = atomic_load_explicit(&$runtimeBench.enqueueCount, memory_order_relaxed);
     const unsigned long long dequeueCount = atomic_load_explicit(&$runtimeBench.dequeueCount, memory_order_relaxed);
+    const unsigned long long stealCount = atomic_load_explicit(&$runtimeBench.stealCount, memory_order_relaxed);
     const unsigned long long spawnCount = atomic_load_explicit(&$runtimeBench.spawnCount, memory_order_relaxed);
     const unsigned long long enqueueNs = atomic_load_explicit(&$runtimeBench.enqueueNs, memory_order_relaxed);
     const unsigned long long dequeueNs = atomic_load_explicit(&$runtimeBench.dequeueNs, memory_order_relaxed);
+    const unsigned long long stealNs = atomic_load_explicit(&$runtimeBench.stealNs, memory_order_relaxed);
     const unsigned long long spawnNs = atomic_load_explicit(&$runtimeBench.spawnNs, memory_order_relaxed);
-    const double enqueueRate = enqueueNs == 0 ? 0.0 : ((double)enqueueCount * 1000000000.0) / (double)enqueueNs;
-    const double dequeueRate = dequeueNs == 0 ? 0.0 : ((double)dequeueCount * 1000000000.0) / (double)dequeueNs;
-    const double spawnRate = spawnNs == 0 ? 0.0 : ((double)spawnCount * 1000000000.0) / (double)spawnNs;
 
     fprintf(stderr,
-            "[LMK_RUNTIME_BENCH] enqueue=%llu dequeue=%llu spawn=%llu enqueue_ns=%llu dequeue_ns=%llu spawn_ns=%llu enqueue_tps=%.2f dequeue_tps=%.2f spawn_tps=%.2f\n",
+            "[LMK_RUNTIME_BENCH] enqueue=%llu dequeue=%llu steal=%llu spawn=%llu enqueue_ns=%llu dequeue_ns=%llu steal_ns=%llu spawn_ns=%llu\n",
             enqueueCount,
             dequeueCount,
+            stealCount,
             spawnCount,
             enqueueNs,
             dequeueNs,
-            spawnNs,
-            enqueueRate,
-            dequeueRate,
-            spawnRate);
+            stealNs,
+            spawnNs);
 }
 
 #define LMK_BENCH_BEGIN(name) const uint64_t name = __lmk_runtime_clock_now_ns()
@@ -94,6 +114,160 @@ static uint8_t __lmk_mul_overflow_size(size_t left, size_t right, size_t* out) {
     }
     *out = left * right;
     return false;
+}
+
+static void __lmk_task_queue_push_tail(lmk_Task** head, lmk_Task** tail, lmk_Task* task) {
+    task->next = null;
+    task->prev = *tail;
+    if (is_undefined(*tail)) {
+        *head = task;
+        *tail = task;
+        return;
+    }
+
+    (*tail)->next = task;
+    *tail = task;
+}
+
+static lmk_Task* __lmk_task_queue_pop_head(lmk_Task** head, lmk_Task** tail) {
+    lmk_Task* task = *head;
+    if (is_undefined(task)) {
+        return null;
+    }
+
+    *head = task->next;
+    if (is_not_undefined(*head)) {
+        (*head)->prev = null;
+    } else {
+        *tail = null;
+    }
+
+    task->next = null;
+    task->prev = null;
+    return task;
+}
+
+static lmk_Task* __lmk_task_queue_pop_tail(lmk_Task** head, lmk_Task** tail) {
+    lmk_Task* task = *tail;
+    if (is_undefined(task)) {
+        return null;
+    }
+
+    *tail = task->prev;
+    if (is_not_undefined(*tail)) {
+        (*tail)->next = null;
+    } else {
+        *head = null;
+    }
+
+    task->next = null;
+    task->prev = null;
+    return task;
+}
+
+static void __lmk_runtime_local_push(lmk_Runtime* runtime, lmk_Task* task) {
+    uv_mutex_lock(&runtime->schedulerState.localLock);
+    __lmk_task_queue_push_tail(&runtime->schedulerState.localHead, &runtime->schedulerState.localTail, task);
+    atomic_fetch_add_explicit(&runtime->schedulerState.localSize, 1, memory_order_release);
+    uv_mutex_unlock(&runtime->schedulerState.localLock);
+}
+
+static lmk_Task* __lmk_runtime_local_pop(lmk_Runtime* runtime) {
+    uv_mutex_lock(&runtime->schedulerState.localLock);
+    lmk_Task* task = __lmk_task_queue_pop_head(&runtime->schedulerState.localHead, &runtime->schedulerState.localTail);
+    if (is_not_undefined(task)) {
+        atomic_fetch_sub_explicit(&runtime->schedulerState.localSize, 1, memory_order_release);
+    }
+    uv_mutex_unlock(&runtime->schedulerState.localLock);
+    return task;
+}
+
+static lmk_Task* __lmk_runtime_local_steal(lmk_Runtime* runtime) {
+    uv_mutex_lock(&runtime->schedulerState.localLock);
+    lmk_Task* task = __lmk_task_queue_pop_tail(&runtime->schedulerState.localHead, &runtime->schedulerState.localTail);
+    if (is_not_undefined(task)) {
+        atomic_fetch_sub_explicit(&runtime->schedulerState.localSize, 1, memory_order_release);
+    }
+    uv_mutex_unlock(&runtime->schedulerState.localLock);
+    return task;
+}
+
+static void __lmk_runtime_global_push(lmk_Task* task) {
+    __lmk_global_queue_ensure();
+    uv_mutex_lock(&$globalQueue.lock);
+    __lmk_task_queue_push_tail(&$globalQueue.head, &$globalQueue.tail, task);
+    uv_mutex_unlock(&$globalQueue.lock);
+}
+
+static lmk_Task* __lmk_runtime_global_pop(void) {
+    __lmk_global_queue_ensure();
+    uv_mutex_lock(&$globalQueue.lock);
+    lmk_Task* task = __lmk_task_queue_pop_head(&$globalQueue.head, &$globalQueue.tail);
+    uv_mutex_unlock(&$globalQueue.lock);
+    return task;
+}
+
+static void __lmk_runtime_activate_scheduler(lmk_Runtime* runtime) {
+    if (is_undefined(runtime)) {
+        return;
+    }
+
+    atomic_store_explicit(&runtime->schedulerState.schedulerActive, true, memory_order_release);
+    if (is_not_undefined(runtime->owner) &&
+        atomic_load_explicit(&runtime->owner->active, memory_order_acquire)) {
+        uv_async_send(&runtime->wake);
+    }
+}
+
+static void __lmk_runtime_broadcast_global_work(void) {
+    size_t totalThreads = lmk_thread_count();
+    for (size_t i = 0; i < totalThreads; i++) {
+        lmk_Thread* thread = lmk_thread_at(i);
+        if (is_undefined(thread) ||
+            thread->kind != lmk_ThreadStandard ||
+            !atomic_load_explicit(&thread->active, memory_order_acquire)) {
+            continue;
+        }
+
+        __lmk_runtime_activate_scheduler(thread->runtime);
+    }
+}
+
+static uint8_t __lmk_runtime_on_owner_thread(lmk_Runtime* runtime) {
+    if (is_undefined(runtime) || is_undefined(runtime->owner)) {
+        return false;
+    }
+    uv_thread_t current = uv_thread_self();
+    return uv_thread_equal(&runtime->owner->threadID, &current);
+}
+
+static lmk_Task* __lmk_runtime_steal_from_peers(lmk_Runtime* runtime) {
+    if (is_undefined(runtime) ||
+        is_undefined(runtime->owner) ||
+        runtime->owner->kind != lmk_ThreadStandard) {
+        return null;
+    }
+
+    size_t totalThreads = lmk_thread_count();
+    for (size_t i = 0; i < totalThreads; i++) {
+        lmk_Thread* thread = lmk_thread_at(i);
+        if (is_undefined(thread) ||
+            thread == runtime->owner ||
+            thread->kind != lmk_ThreadStandard ||
+            !atomic_load_explicit(&thread->active, memory_order_acquire)) {
+            continue;
+        }
+
+        LMK_BENCH_BEGIN(stealStart);
+        lmk_Task* task = __lmk_runtime_local_steal(thread->runtime);
+        LMK_BENCH_END($runtimeBench.stealNs, stealStart);
+        if (is_not_undefined(task)) {
+            LMK_BENCH_INC($runtimeBench.stealCount);
+            return task;
+        }
+    }
+
+    return null;
 }
 
 static void __lmk_task_pool_expand(void) {
@@ -124,56 +298,7 @@ static void __lmk_task_pool_expand(void) {
     }
 }
 
-static void __lmk_runtime_scheduler_tick(uv_idle_t* handle) {
-    lmk_Runtime* runtime = (lmk_Runtime*)handle->data;
-    runtime->schedulerState.budgetUsed = 0;
-
-    while (likely(runtime->schedulerState.budgetUsed < runtime->schedulerState.budget)) {
-        lmk_Task* task = null;
-
-        LMK_BENCH_BEGIN(dequeueStart);
-        uv_mutex_lock(&runtime->schedulerState.readyLock);
-        task = runtime->schedulerState.readyHead;
-        if (is_not_undefined(task)) {
-            runtime->schedulerState.readyHead = task->next;
-            if (is_undefined(runtime->schedulerState.readyHead)) {
-                runtime->schedulerState.readyTail = null;
-            }
-        }
-        uv_mutex_unlock(&runtime->schedulerState.readyLock);
-        LMK_BENCH_END($runtimeBench.dequeueNs, dequeueStart);
-
-        if (is_undefined(task)) {
-            break;
-        }
-
-        LMK_BENCH_INC($runtimeBench.dequeueCount);
-
-        task->next = null;
-        task->state = lmk_TaskRunning;
-        runtime->schedulerState.budgetUsed += 1;
-
-        if (likely(is_not_undefined(task->callback))) {
-            task->callback(task, task->data);
-        } else {
-            lmk_task_complete(task);
-        }
-    }
-
-    uv_mutex_lock(&runtime->schedulerState.readyLock);
-    uint8_t isQueueEmpty = is_undefined(runtime->schedulerState.readyHead);
-    if (isQueueEmpty) {
-        atomic_store_explicit(&runtime->schedulerState.schedulerActive, false, memory_order_release);
-    }
-    uv_mutex_unlock(&runtime->schedulerState.readyLock);
-
-    if (isQueueEmpty) {
-        uv_idle_stop(&runtime->scheduler);
-    }
-}
-
-static void __lmk_runtime_process_completions(uv_async_t* asyncHandle) {
-    lmk_Runtime* runtime = (lmk_Runtime*)asyncHandle->data;
+static void __lmk_runtime_process_completions(lmk_Runtime* runtime) {
     uv_mutex_lock(&runtime->completionState.completedLock);
     lmk_OffloadRequest* head = runtime->completionState.completedHead;
     runtime->completionState.completedHead = null;
@@ -197,12 +322,66 @@ static void __lmk_runtime_process_completions(uv_async_t* asyncHandle) {
     }
 }
 
+static void __lmk_runtime_scheduler_tick(uv_idle_t* handle) {
+    lmk_Runtime* runtime = (lmk_Runtime*)handle->data;
+    runtime->schedulerState.budgetUsed = 0;
+
+    while (likely(runtime->schedulerState.budgetUsed < runtime->schedulerState.budget)) {
+        lmk_Task* task = null;
+
+        LMK_BENCH_BEGIN(dequeueStart);
+        task = __lmk_runtime_local_pop(runtime);
+        if (is_undefined(task) &&
+            is_not_undefined(runtime->owner) &&
+            runtime->owner->kind == lmk_ThreadStandard) {
+            task = __lmk_runtime_global_pop();
+        }
+        if (is_undefined(task)) {
+            task = __lmk_runtime_steal_from_peers(runtime);
+        }
+        LMK_BENCH_END($runtimeBench.dequeueNs, dequeueStart);
+
+        if (is_undefined(task)) {
+            break;
+        }
+
+        LMK_BENCH_INC($runtimeBench.dequeueCount);
+
+        task->runtime = runtime;
+        task->state = lmk_TaskRunning;
+        runtime->schedulerState.budgetUsed += 1;
+
+        if (likely(is_not_undefined(task->callback))) {
+            task->callback(task, task->data);
+        } else {
+            lmk_task_complete(task);
+        }
+    }
+
+    uint8_t localEmpty = atomic_load_explicit(&runtime->schedulerState.localSize, memory_order_acquire) == 0;
+    if (localEmpty) {
+        atomic_store_explicit(&runtime->schedulerState.schedulerActive, false, memory_order_release);
+        uv_idle_stop(&runtime->scheduler);
+        return;
+    }
+
+    atomic_store_explicit(&runtime->schedulerState.schedulerActive, true, memory_order_release);
+}
+
+static void __lmk_runtime_on_wake(uv_async_t* asyncHandle) {
+    lmk_Runtime* runtime = (lmk_Runtime*)asyncHandle->data;
+    __lmk_runtime_process_completions(runtime);
+
+    if (atomic_load_explicit(&runtime->schedulerState.schedulerActive, memory_order_acquire)) {
+        uv_idle_start(&runtime->scheduler, __lmk_runtime_scheduler_tick);
+    }
+}
+
 static void __lmk_runtime_execute_work(uv_work_t* req) {
     lmk_OffloadRequest* work = (lmk_OffloadRequest*)req->data;
     work->result = work->worker(work->payload);
     work->next = null;
 
-    // Mutex-based completion queue avoids ABA hazards from lock-free stack pointer reuse.
     uv_mutex_lock(&work->runtime->completionState.completedLock);
     if (is_undefined(work->runtime->completionState.completedTail)) {
         work->runtime->completionState.completedHead = work;
@@ -232,13 +411,13 @@ static void __lmk_completer_task_callback(lmk_Task* task, void* data) {
     }
 
     if (completer->state == lmk_CompleterYielded) {
-        task->state = lmk_TaskCompleted;
-        lmk_runtime_enqueue(task->runtime, task);
+        task->state = lmk_TaskBlocked;
     }
 }
 
 void lmk_task_pool_init(size_t blockSize) {
     __lmk_task_pool_ensure_lock();
+    __lmk_global_queue_ensure();
 
     if (blockSize > 0) {
         $taskPoolBlockSize = blockSize;
@@ -297,13 +476,14 @@ void lmk_runtime_init(lmk_Runtime* runtime, uv_loop_t* loop, size_t budget) {
     runtime->loop = loop;
     runtime->schedulerState.budget = budget == 0 ? 256 : budget;
     atomic_init(&runtime->schedulerState.schedulerActive, false);
-    uv_mutex_init(&runtime->schedulerState.readyLock);
+    atomic_init(&runtime->schedulerState.localSize, 0);
+    uv_mutex_init(&runtime->schedulerState.localLock);
     uv_mutex_init(&runtime->completionState.completedLock);
 
     uv_idle_init(loop, &runtime->scheduler);
     runtime->scheduler.data = runtime;
 
-    uv_async_init(loop, &runtime->wake, __lmk_runtime_process_completions);
+    uv_async_init(loop, &runtime->wake, __lmk_runtime_on_wake);
     runtime->wake.data = runtime;
 }
 
@@ -321,32 +501,23 @@ void lmk_runtime_enqueue(lmk_Runtime* runtime, lmk_Task* task) {
         return;
     }
 
+    task->next = null;
+    task->prev = null;
     task->runtime = runtime;
     task->state = lmk_TaskCompleted;
-    task->next = null;
 
     LMK_BENCH_BEGIN(enqueueStart);
-    uv_mutex_lock(&runtime->schedulerState.readyLock);
-    if (is_undefined(runtime->schedulerState.readyHead)) {
-        runtime->schedulerState.readyHead = task;
-        runtime->schedulerState.readyTail = task;
+    if (is_not_undefined(runtime->owner) &&
+        runtime->owner->kind == lmk_ThreadStandard &&
+        !__lmk_runtime_on_owner_thread(runtime)) {
+        __lmk_runtime_global_push(task);
+        __lmk_runtime_broadcast_global_work();
     } else {
-        runtime->schedulerState.readyTail->next = task;
-        runtime->schedulerState.readyTail = task;
+        __lmk_runtime_local_push(runtime, task);
+        __lmk_runtime_activate_scheduler(runtime);
     }
-    uv_mutex_unlock(&runtime->schedulerState.readyLock);
     LMK_BENCH_END($runtimeBench.enqueueNs, enqueueStart);
     LMK_BENCH_INC($runtimeBench.enqueueCount);
-
-    uint8_t expected = false;
-    if (unlikely(atomic_compare_exchange_strong_explicit(
-            &runtime->schedulerState.schedulerActive,
-            &expected,
-            true,
-            memory_order_acq_rel,
-            memory_order_relaxed))) {
-        uv_idle_start(&runtime->scheduler, __lmk_runtime_scheduler_tick);
-    }
 }
 
 lmk_Task* lmk_task_spawn(lmk_Runtime* runtime, lmk_TaskCallback callback, void* data, lmk_Lifetime* localLifetime, lmk_Lifetime* objectLifetime) {
@@ -496,4 +667,12 @@ void* lmk_execution_frame_call(lmk_ExecutionFrame frame, void* receiver, lmk_Con
     void* result = lmk_execution_frame_callv(frame, receiver, parentContext, args);
     va_end(args);
     return result;
+}
+
+size_t lmk_runtime_task_load(lmk_Runtime* runtime) {
+    if (is_undefined(runtime)) {
+        return 0;
+    }
+
+    return atomic_load_explicit(&runtime->schedulerState.localSize, memory_order_acquire);
 }

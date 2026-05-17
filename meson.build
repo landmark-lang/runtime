@@ -29,6 +29,7 @@ sources = [
 
     # I/O.
     'src/io/console.c',
+    'src/io/libuv.c',
 
     # Memory
     'src/mem/alloc.c',
