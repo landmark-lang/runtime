@@ -15,11 +15,21 @@ lmk_Environment* __lmk_env_init(char** args) {
 }
 
 lmk_Context __lmk_context_make(lmk_String* file, lmk_String* function, size_t line, size_t column) {
+    lmk_Thread* thread = $mainThread;
+    lmk_Context* parent = null;
+    if (is_not_undefined(thread) && thread->stack.current != (size_t)-1) {
+        parent = &thread->stack.data[thread->stack.current];
+    }
+
     return (lmk_Context){
         .column = column,
         .filename = file,
         .function = function,
         .line = line,
+        .parent = parent,
+        .staticLifetime = __static,
+        .localLifetime = null,
+        .objectLifetime = null,
     };
 }
 
@@ -29,7 +39,8 @@ void __lmk_context_save(lmk_Thread* thread, lmk_Context context) {
 
     //? Reallocate the stack.
     if (stack->current >= stack->capacity) {
-        stack->data = (lmk_Context*)__lmk_chunk_realloc(stack->data, sizeof(lmk_Context) * stack->capacity * 2);
+        stack->capacity = stack->capacity * 2;
+        stack->data = (lmk_Context*)__lmk_chunk_realloc(stack->data, sizeof(lmk_Context) * stack->capacity);
     }
 
     // Now, we can move forward.

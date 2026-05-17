@@ -2,6 +2,10 @@
 #include <stdlib.h>
 
 void* lmk_chunk_alloc(lmk_Lifetime* lifetime, size_t size, int type) {
+    if (is_undefined(lifetime) || !lifetime->alive) {
+        lmk_runtime_panic($mainThread, __lmk_string_new("Cannot allocate memory in an inactive lifetime.", 46, false));
+    }
+
     lmk_Chunk* chunk = null;
 
     //? If this is arena allocated...
@@ -58,12 +62,21 @@ void lmk_chunk_dealloc(lmk_Lifetime* lifetime, void* mem) {
     lifetime->length -= 1;
 
     // Adjust this out of existence.
-    chunk->previous->next = chunk->next;
+    if (is_not_undefined(chunk->previous)) {
+        chunk->previous->next = chunk->next;
+    } else {
+        lifetime->head = chunk->next;
+    }
 
     //? Do the clap back.
     if (is_not_undefined(chunk->next)) {
         chunk->next->previous = chunk->previous;
+    } else {
+        lifetime->tail = chunk->previous;
     }
+
+    chunk->next = null;
+    chunk->previous = null;
 
     //? Free the memory used by this chunk if it was allocated using the "linear" allocation model.
     if (is_undefined(lifetime->arena)) {

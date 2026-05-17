@@ -2,6 +2,7 @@
 #define __std_lmk_runtime
 
 #include <stdint.h>
+#include <stdarg.h>
 #include <uv.h>
 
 #define LMK_OBJ_MAGIC0 (0xDE)
@@ -35,6 +36,9 @@ struct __lmk_Arena;
 struct __lmk_Thread;
 struct __lmk_Task;
 struct __lmk_Context;
+struct __lmk_Runtime;
+struct __lmk_Completer;
+struct __lmk_FrameCapture;
 struct __lmk_String;
 struct __lmk_Environment;
 
@@ -68,6 +72,21 @@ typedef enum {
     lmk_TaskCompleted,
 } lmk_TaskStatus;
 
+typedef enum {
+    lmk_LifetimeStatic = 0,
+    lmk_LifetimeLocal = 1,
+    lmk_LifetimeObject = 2,
+} lmk_LifetimeClass;
+
+typedef enum {
+    lmk_CompleterPending = 0,
+    lmk_CompleterRunning,
+    lmk_CompleterYielded,
+    lmk_CompleterReady,
+    lmk_CompleterCompleted,
+    lmk_CompleterCancelled,
+} lmk_CompleterState;
+
 /**
  * @since 0.0.1
  *
@@ -97,6 +116,10 @@ typedef void (*lmk_ThreadEntryPoint)(void* env);
  * The callback associated with a task when it is at a given status. This is called every now and then,
  */
 typedef void (*lmk_TaskCallback)(struct __lmk_Task* task, void* data);
+typedef void* (*lmk_ExecutionFrame)(void* receiver, struct __lmk_Context parent, va_list args);
+typedef void* (*lmk_OffloadWork)(void* payload);
+typedef void (*lmk_OffloadComplete)(struct __lmk_Task* task, void* result);
+typedef uint8_t (*lmk_CompleterPoll)(struct __lmk_Completer* completer, struct __lmk_Task* task);
 
 /**
  * @brief This is used in constructors to kind of bind something to the 'self' pointer in the case that the
@@ -294,6 +317,26 @@ typedef struct __lmk_Lifetime {
      * Landmark functions have a __local lifetime. We can just take advantage of that trait to add support for the desired behavior.
      */
     struct __lmk_Thread* thread;
+
+    /**
+     * Lifetime classification used to enforce async memory safety semantics.
+     */
+    lmk_LifetimeClass klass;
+
+    /**
+     * Parent lifetime in the ownership tree.
+     */
+    struct __lmk_Lifetime* parent;
+
+    /**
+     * Number of async users currently pinning this lifetime.
+     */
+    size_t pinCount;
+
+    /**
+     * Whether this lifetime is still valid for allocations/references.
+     */
+    uint8_t alive;
 } lmk_Lifetime;
 
 /**
@@ -319,6 +362,18 @@ typedef struct __lmk_Context {
      * The column number that this context is quoting here.
      */
     size_t column;
+
+    /**
+     * Structured async stack trace linkage.
+     */
+    struct __lmk_Context* parent;
+
+    /**
+     * Lifetime references active for this frame.
+     */
+    lmk_Lifetime* staticLifetime;
+    lmk_Lifetime* localLifetime;
+    lmk_Lifetime* objectLifetime;
 } lmk_Context;
 
 /**
@@ -361,6 +416,11 @@ typedef struct __lmk_Thread {
      * This thread's stack.
      */
     lmk_CallStack stack;
+
+    /**
+     * Tokio-style cooperative runtime state bound to this loop.
+     */
+    lmk_Runtime runtime;
 
     /**
      * Is this the primary thread?
@@ -406,7 +466,69 @@ typedef struct __lmk_Task {
      * The function to call that should modify the state of this task itself.
      */
     lmk_TaskCallback callback;
+
+    /**
+     * Runtime private payload used by the scheduler and async adapters.
+     */
+    void* data;
+
+    /**
+     * Optional local lifetime pinned while the task is in-flight.
+     */
+    lmk_Lifetime* localLifetime;
+
+    /**
+     * Optional object lifetime pinned while the task is in-flight.
+     */
+    lmk_Lifetime* objectLifetime;
+
+    /**
+     * Internal queue linkage.
+     */
+    struct __lmk_Task* next;
+
+    /**
+     * Runtime instance that owns this task.
+     */
+    struct __lmk_Runtime* runtime;
 } lmk_Task;
+
+typedef struct __lmk_FrameCapture {
+    size_t count;
+    void** values;
+} lmk_FrameCapture;
+
+typedef struct __lmk_Completer {
+    lmk_CompleterState state;
+    lmk_CompleterPoll poll;
+    void* value;
+    void* userData;
+} lmk_Completer;
+
+typedef struct __lmk_OffloadRequest {
+    uv_work_t work;
+    struct __lmk_Runtime* runtime;
+    lmk_Task* task;
+    lmk_OffloadWork worker;
+    lmk_OffloadComplete complete;
+    void* payload;
+    void* result;
+    int status;
+    struct __lmk_OffloadRequest* next;
+} lmk_OffloadRequest;
+
+typedef struct __lmk_Runtime {
+    uv_loop_t* loop;
+    uv_idle_t scheduler;
+    uv_async_t wake;
+    uv_mutex_t offloadLock;
+    size_t budget;
+    size_t budgetUsed;
+    lmk_Task* readyHead;
+    lmk_Task* readyTail;
+    lmk_OffloadRequest* completedHead;
+    lmk_OffloadRequest* completedTail;
+} lmk_Runtime;
 
 /**
  * A structure representing the environment that of a function at any given point in time.
@@ -467,12 +589,17 @@ void __lmk_string_destroy(lmk_String* string);
 
 // For managing memory and lifetimes.
 lmk_Lifetime* lmk_lifetime_new(lmk_Thread* thread, uint8_t isArena);
+lmk_Lifetime* lmk_lifetime_newClass(lmk_Thread* thread, uint8_t isArena, lmk_LifetimeClass klass, lmk_Lifetime* parent);
 lmk_Arena* lmk_arena_new(size_t capacity);
 void lmk_lifetime_group(lmk_Lifetime* lifetime, lmk_Lifetime* other);
 void lmk_lifetime_dealloc(lmk_Lifetime* lifetime);
 void lmk_lifetime_append(lmk_Lifetime* lifetime, void* address);
 void lmk_lifetime_remove(lmk_Lifetime* lifetime, void* address);
 void lmk_lifetime_move(lmk_Lifetime* destination, void* address);
+lmk_Lifetime* lmk_lifetime_root(lmk_Lifetime* lifetime);
+void lmk_lifetime_pin(lmk_Lifetime* lifetime);
+void lmk_lifetime_unpin(lmk_Lifetime* lifetime);
+uint8_t lmk_lifetime_canRelease(lmk_Lifetime* lifetime);
 lmk_Chunk* lmk_mem_alloc(size_t size, int type);
 void lmk_arena_deallocate(lmk_Arena* arena);
 lmk_Chunk* lmk_arena_allocChunk(lmk_Arena* arena, size_t size, int type);
@@ -514,6 +641,33 @@ void lmk_thread_setup(lmk_Thread* thread);
 void lmk_thread_join(lmk_Thread* thread);
 lmk_Thread* lmk_thread_getCallingThread(void);
 lmk_Environment* lmk_env_init(lmk_Lifetime* lifetime, lmk_Thread* thread);
+
+// Runtime scheduler and task APIs.
+void lmk_runtime_init(lmk_Runtime* runtime, uv_loop_t* loop, size_t budget);
+void lmk_runtime_shutdown(lmk_Runtime* runtime);
+void lmk_runtime_enqueue(lmk_Runtime* runtime, lmk_Task* task);
+lmk_Task* lmk_task_spawn(lmk_Runtime* runtime, lmk_TaskCallback callback, void* data, lmk_Lifetime* localLifetime, lmk_Lifetime* objectLifetime);
+void lmk_task_complete(lmk_Task* task);
+void lmk_task_pool_init(size_t blockSize);
+void lmk_task_pool_deinit(void);
+lmk_Task* lmk_task_alloc(void);
+void lmk_task_release(lmk_Task* task);
+
+// Sync-to-async offloading.
+int lmk_runtime_offload(lmk_Runtime* runtime, lmk_Task* task, lmk_OffloadWork worker, lmk_OffloadComplete complete, void* payload);
+
+// Completer and frame helpers.
+lmk_Completer* lmk_completer_new(lmk_Lifetime* lifetime, lmk_CompleterPoll poll, void* userData);
+void lmk_completer_destroy(lmk_Lifetime* lifetime, lmk_Completer* completer);
+void lmk_completer_yield(lmk_Completer* completer, void* value);
+void lmk_completer_resolve(lmk_Completer* completer, void* value);
+uint8_t lmk_completer_poll(lmk_Completer* completer, lmk_Task* task);
+lmk_Task* lmk_task_spawn_completer(lmk_Runtime* runtime, lmk_Completer* completer, void* data, lmk_Lifetime* localLifetime, lmk_Lifetime* objectLifetime);
+
+lmk_FrameCapture* lmk_frame_capture(lmk_Lifetime* lifetime, size_t count, ...);
+void lmk_frame_capture_destroy(lmk_Lifetime* lifetime, lmk_FrameCapture* capture);
+void* lmk_execution_frame_call(lmk_ExecutionFrame frame, void* receiver, lmk_Context parentContext, ...);
+void* lmk_execution_frame_callv(lmk_ExecutionFrame frame, void* receiver, lmk_Context parentContext, va_list args);
 
 // For retrieving the type of a variable at runtime.
 void lmk_runtime_panic(lmk_Thread* isolate, lmk_String* string);

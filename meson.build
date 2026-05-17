@@ -37,6 +37,7 @@ sources = [
 
     # For async operations and tasks.
     'src/task/thread.c',
+    'src/task/runtime.c',
 
     # For types and type management
     'src/types/reflect.c',
@@ -47,7 +48,7 @@ sources = [
 ]
 
 # Building the entire thing.
-shared_library(
+static_library(
     'lmk_rt', sources,
     install : true,
     c_args : lib_args,

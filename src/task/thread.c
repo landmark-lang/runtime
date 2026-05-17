@@ -7,9 +7,9 @@ static size_t count = 0;
 static size_t capacity = 32;
 
 static ssize_t __lmk_thread_findById(uv_thread_t handle) {
-    for (int i = 0; i < count; i++) {
+    for (size_t i = 0; i < count; i++) {
         if ($threads[i]->threadID == handle) {
-            return i;
+            return (ssize_t)i;
         }
     }
 
@@ -29,15 +29,16 @@ static void __lmk_thread_appendToList(lmk_Thread* thread) {
     }
 
     //? Find the index of the duplicate if we have any good matches.
-    size_t index = __lmk_thread_findById(thread->threadID);
+    ssize_t index = __lmk_thread_findById(thread->threadID);
 
     //? If this is fine....
     if (index == -1) {
-        index = ++count;
+        index = (ssize_t)count;
+        count += 1;
     }
 
     // Append this to the list.
-    $threads[index] = thread;
+    $threads[(size_t)index] = thread;
 }
 
 lmk_Thread* lmk_thread_init() {
@@ -84,7 +85,12 @@ void lmk_thread_setup(lmk_Thread* thread) {
     if (!thread->primary) {
         thread->threadID = uv_thread_self();
         __lmk_thread_appendToList(thread);
+    } else {
+        __lmk_thread_appendToList(thread);
     }
+
+    // Initialize the cooperative runtime scheduler for this thread.
+    lmk_runtime_init(&thread->runtime, isolate, 256);
 }
 
 lmk_Environment* lmk_env_init(lmk_Lifetime* lifetime, lmk_Thread* thread) {
@@ -107,6 +113,10 @@ int lmk_thread_start(lmk_Thread* thread, lmk_ThreadEntryPoint entry) {
     int result = uv_run(thread->eventLoop, UV_RUN_DEFAULT);
 
     // After running the event loop, clean up all memory that was allocated while it was still up and running.
+    lmk_runtime_shutdown(&thread->runtime);
+    while (uv_loop_alive(thread->eventLoop)) {
+        uv_run(thread->eventLoop, UV_RUN_NOWAIT);
+    }
     uv_loop_close(thread->eventLoop);
 
     // Then close this thread
