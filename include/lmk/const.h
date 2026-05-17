@@ -58,6 +58,17 @@ struct __lmk_Completer;
 struct __lmk_FrameCapture;
 struct __lmk_String;
 struct __lmk_Environment;
+struct __lmk_IoBuffer;
+struct __lmk_UvRequest;
+struct __lmk_UvHandleBase;
+struct __lmk_UvTcp;
+struct __lmk_UvUdp;
+struct __lmk_UvPipe;
+struct __lmk_UvTty;
+struct __lmk_UvTimer;
+struct __lmk_UvSignal;
+struct __lmk_UvFsEvent;
+struct __lmk_UvFsPoll;
 
 typedef enum {
     lmk_TypeUnsafeAny = 0,
@@ -103,6 +114,29 @@ typedef enum {
     lmk_CompleterCompleted,
     lmk_CompleterCancelled,
 } lmk_CompleterState;
+
+typedef enum {
+    lmk_ThreadStandard = 0,
+    lmk_ThreadPinned = 1,
+} lmk_ThreadKind;
+
+typedef enum {
+    lmk_UvRequestNone = 0,
+    lmk_UvRequestConnect,
+    lmk_UvRequestWrite,
+    lmk_UvRequestShutdown,
+    lmk_UvRequestStreamRead,
+    lmk_UvRequestStreamAccept,
+    lmk_UvRequestUdpSend,
+    lmk_UvRequestUdpRecv,
+    lmk_UvRequestFs,
+    lmk_UvRequestTimer,
+    lmk_UvRequestSignal,
+    lmk_UvRequestFsEvent,
+    lmk_UvRequestFsPoll,
+    lmk_UvRequestGetAddrInfo,
+    lmk_UvRequestGetNameInfo,
+} lmk_UvRequestKind;
 
 /**
  * @since 0.0.1
@@ -440,9 +474,19 @@ typedef struct __lmk_Thread {
     struct __lmk_Runtime* runtime;
 
     /**
+     * Thread scheduling classification.
+     */
+    lmk_ThreadKind kind;
+
+    /**
      * Is this the primary thread?
      */
     uint8_t primary;
+
+    /**
+     * Whether the thread's event loop is active.
+     */
+    atomic_uchar active;
 
     /**
      * This thread's handle to its standard input stream.
@@ -503,6 +547,7 @@ typedef struct LMK_CACHE_ALIGNED __lmk_Task {
      * Internal queue linkage.
      */
     struct __lmk_Task* next;
+    struct __lmk_Task* prev;
 
     /**
      * Runtime instance that owns this task.
@@ -535,13 +580,13 @@ typedef struct __lmk_OffloadRequest {
 } lmk_OffloadRequest;
 
 typedef struct LMK_CACHE_ALIGNED __lmk_RuntimeSchedulerState {
-    uv_mutex_t readyLock;
+    uv_mutex_t localLock;
     atomic_uchar schedulerActive;
-    // Keep queue metadata with scheduler state to avoid false sharing with offload producers.
     size_t budget;
     size_t budgetUsed;
-    lmk_Task* readyHead;
-    lmk_Task* readyTail;
+    atomic_size_t localSize;
+    lmk_Task* localHead;
+    lmk_Task* localTail;
 } lmk_RuntimeSchedulerState;
 
 typedef struct LMK_CACHE_ALIGNED __lmk_RuntimeCompletionState {
@@ -554,9 +599,107 @@ typedef struct LMK_CACHE_ALIGNED __lmk_Runtime {
     uv_loop_t* loop;
     uv_idle_t scheduler;
     uv_async_t wake;
+    struct __lmk_Thread* owner;
     lmk_RuntimeSchedulerState schedulerState;
     lmk_RuntimeCompletionState completionState;
 } lmk_Runtime;
+
+typedef struct __lmk_IoBuffer {
+    size_t capacity;
+    size_t length;
+    char* data;
+    uv_buf_t uv;
+} lmk_IoBuffer;
+
+typedef struct __lmk_UvRequest {
+    lmk_UvRequestKind kind;
+    struct __lmk_Runtime* runtime;
+    struct __lmk_Task* task;
+    lmk_Context context;
+    lmk_Lifetime* lifetime;
+    lmk_Lifetime* staticLifetime;
+    lmk_Lifetime* localLifetime;
+    lmk_Lifetime* objectLifetime;
+    atomic_uchar completed;
+    int status;
+    ssize_t result;
+    void* pointerResult;
+    void* userData;
+    lmk_IoBuffer* buffer;
+    struct __lmk_UvHandleBase* handleOwner;
+    struct sockaddr_storage address;
+    uv_stat_t previousStat;
+    uv_stat_t currentStat;
+    char* primaryText;
+    char* secondaryText;
+    unsigned int flags;
+    unsigned int events;
+    union {
+        uv_write_t write;
+        uv_connect_t connect;
+        uv_shutdown_t shutdown;
+        uv_udp_send_t udpSend;
+        uv_fs_t fs;
+        uv_getaddrinfo_t addrinfo;
+        uv_getnameinfo_t nameinfo;
+    } req;
+} lmk_UvRequest;
+
+typedef struct __lmk_UvHandleBase {
+    lmk_Thread* thread;
+    lmk_Runtime* runtime;
+    lmk_Context context;
+    lmk_Lifetime* lifetime;
+    lmk_Lifetime* staticLifetime;
+    lmk_Lifetime* localLifetime;
+    lmk_Lifetime* objectLifetime;
+    uv_handle_t* handle;
+    struct __lmk_UvRequest* pendingRead;
+    struct __lmk_UvRequest* pendingAccept;
+    struct __lmk_UvRequest* pendingEvent;
+    atomic_uchar open;
+    atomic_uchar closing;
+} lmk_UvHandleBase;
+
+typedef struct __lmk_UvTcp {
+    lmk_UvHandleBase base;
+    uv_tcp_t handle;
+} lmk_UvTcp;
+
+typedef struct __lmk_UvUdp {
+    lmk_UvHandleBase base;
+    uv_udp_t handle;
+} lmk_UvUdp;
+
+typedef struct __lmk_UvPipe {
+    lmk_UvHandleBase base;
+    uv_pipe_t handle;
+} lmk_UvPipe;
+
+typedef struct __lmk_UvTty {
+    lmk_UvHandleBase base;
+    uv_tty_t handle;
+} lmk_UvTty;
+
+typedef struct __lmk_UvTimer {
+    lmk_UvHandleBase base;
+    uv_timer_t handle;
+} lmk_UvTimer;
+
+typedef struct __lmk_UvSignal {
+    lmk_UvHandleBase base;
+    uv_signal_t handle;
+} lmk_UvSignal;
+
+typedef struct __lmk_UvFsEvent {
+    lmk_UvHandleBase base;
+    uv_fs_event_t handle;
+} lmk_UvFsEvent;
+
+typedef struct __lmk_UvFsPoll {
+    lmk_UvHandleBase base;
+    uv_fs_poll_t handle;
+} lmk_UvFsPoll;
 
 /**
  * A structure representing the environment that of a function at any given point in time.
@@ -664,11 +807,21 @@ void lmk_string_destroy(lmk_Lifetime* lifetime, lmk_String* string);
 
 // For threading.
 lmk_Thread* lmk_thread_init();
+lmk_Thread* lmk_thread_initKind(lmk_ThreadKind kind);
+lmk_Thread* lmk_thread_initPinned(void);
 int lmk_thread_start(lmk_Thread* thread, lmk_ThreadEntryPoint entry);
 void lmk_thread_setup(lmk_Thread* thread);
 void lmk_thread_join(lmk_Thread* thread);
 lmk_Thread* lmk_thread_getCallingThread(void);
 lmk_Environment* lmk_env_init(lmk_Lifetime* lifetime, lmk_Thread* thread);
+void lmk_thread_setPinnedLimit(size_t limit);
+size_t lmk_thread_getPinnedLimit(void);
+size_t lmk_thread_count(void);
+lmk_Thread* lmk_thread_at(size_t index);
+size_t lmk_thread_get_all_pinned(lmk_Thread** output, size_t capacity);
+lmk_Thread* lmk_thread_get_most_free_pinned(void);
+size_t get_all_pinned_threads(lmk_Thread** output, size_t capacity);
+lmk_Thread* get_most_free_pinned_thread(void);
 
 // Runtime scheduler and task APIs.
 void lmk_runtime_init(lmk_Runtime* runtime, uv_loop_t* loop, size_t budget);
@@ -680,6 +833,7 @@ void lmk_task_pool_init(size_t blockSize);
 void lmk_task_pool_deinit(void);
 lmk_Task* lmk_task_alloc(void);
 void lmk_task_release(lmk_Task* task);
+size_t lmk_runtime_task_load(lmk_Runtime* runtime);
 
 // Sync-to-async offloading.
 int lmk_runtime_offload(lmk_Runtime* runtime, lmk_Task* task, lmk_OffloadWork worker, lmk_OffloadComplete complete, void* payload);
@@ -704,6 +858,71 @@ void lmk_runtime_panic(lmk_Thread* isolate, lmk_String* string);
 void lmk_io_printStdout(lmk_Thread* isolate, lmk_String* str);
 void lmk_io_printStdErr(lmk_Thread* isolate, lmk_String* str);
 void lmk_io_readStdIn(lmk_Thread* isolate, lmk_String* output, lmk_Task* task);
+
+// Libuv async bridge and I/O wrappers.
+lmk_IoBuffer* lmk_io_buffer_new(lmk_Lifetime* lifetime, size_t capacity);
+void lmk_io_buffer_reset(lmk_IoBuffer* buffer);
+lmk_Completer* lmk_uv_request_completer(lmk_Lifetime* lifetime, lmk_UvRequest* request);
+uint8_t lmk_uv_request_poll(lmk_Completer* completer, lmk_Task* task);
+uint8_t lmk_uv_request_is_complete(lmk_UvRequest* request);
+int lmk_uv_request_status(lmk_UvRequest* request);
+ssize_t lmk_uv_request_result(lmk_UvRequest* request);
+void* lmk_uv_request_pointer(lmk_UvRequest* request);
+
+lmk_UvTcp* lmk_uv_tcp_new(lmk_Lifetime* lifetime, lmk_Thread* thread, lmk_Context parentContext);
+int lmk_uv_tcp_bind(lmk_UvTcp* tcp, const struct sockaddr* address, unsigned int flags);
+lmk_UvRequest* lmk_uv_tcp_connect(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, lmk_UvTcp* tcp, const struct sockaddr* address);
+lmk_UvRequest* lmk_uv_tcp_accept(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, lmk_UvTcp* server, lmk_UvTcp* client, int backlog);
+
+lmk_UvUdp* lmk_uv_udp_new(lmk_Lifetime* lifetime, lmk_Thread* thread, lmk_Context parentContext);
+int lmk_uv_udp_bind(lmk_UvUdp* udp, const struct sockaddr* address, unsigned int flags);
+int lmk_uv_udp_connect(lmk_UvUdp* udp, const struct sockaddr* address);
+lmk_UvRequest* lmk_uv_udp_send(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, lmk_UvUdp* udp, lmk_IoBuffer* buffer, const struct sockaddr* address);
+lmk_UvRequest* lmk_uv_udp_recv(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, lmk_UvUdp* udp, lmk_IoBuffer* buffer, unsigned int flags);
+
+lmk_UvPipe* lmk_uv_pipe_new(lmk_Lifetime* lifetime, lmk_Thread* thread, lmk_Context parentContext, int ipc);
+int lmk_uv_pipe_bind(lmk_UvPipe* pipe, const char* name);
+int lmk_uv_pipe_open(lmk_UvPipe* pipe, int fd);
+lmk_UvRequest* lmk_uv_pipe_connect(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, lmk_UvPipe* pipe, const char* name);
+lmk_UvRequest* lmk_uv_pipe_accept(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, lmk_UvPipe* server, lmk_UvPipe* client, int backlog);
+
+lmk_UvTty* lmk_uv_tty_new(lmk_Lifetime* lifetime, lmk_Thread* thread, lmk_Context parentContext, uv_file fd, int readable);
+int lmk_uv_tty_set_mode(lmk_UvTty* tty, uv_tty_mode_t mode);
+int lmk_uv_tty_reset_mode(void);
+
+lmk_UvRequest* lmk_uv_stream_write(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, uv_stream_t* stream, lmk_IoBuffer* buffer);
+lmk_UvRequest* lmk_uv_stream_read(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, uv_stream_t* stream, lmk_IoBuffer* buffer);
+lmk_UvRequest* lmk_uv_stream_shutdown(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, uv_stream_t* stream);
+
+lmk_UvRequest* lmk_uv_fs_open(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, uv_loop_t* loop, const char* path, int flags, int mode);
+lmk_UvRequest* lmk_uv_fs_read(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, uv_loop_t* loop, uv_file file, lmk_IoBuffer* buffer, int64_t offset);
+lmk_UvRequest* lmk_uv_fs_write(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, uv_loop_t* loop, uv_file file, lmk_IoBuffer* buffer, int64_t offset);
+lmk_UvRequest* lmk_uv_fs_close(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, uv_loop_t* loop, uv_file file);
+lmk_UvRequest* lmk_uv_fs_stat(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, uv_loop_t* loop, const char* path);
+lmk_UvRequest* lmk_uv_fs_scandir(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, uv_loop_t* loop, const char* path, int flags);
+int lmk_uv_fs_scandir_next(lmk_UvRequest* request, uv_dirent_t* entry);
+
+lmk_UvTimer* lmk_uv_timer_new(lmk_Lifetime* lifetime, lmk_Thread* thread, lmk_Context parentContext);
+lmk_UvRequest* lmk_uv_timer_wait(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, lmk_UvTimer* timer, uint64_t timeout, uint64_t repeat);
+int lmk_uv_timer_stop(lmk_UvTimer* timer);
+
+lmk_UvSignal* lmk_uv_signal_new(lmk_Lifetime* lifetime, lmk_Thread* thread, lmk_Context parentContext);
+lmk_UvRequest* lmk_uv_signal_wait(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, lmk_UvSignal* signalHandle, int signum);
+int lmk_uv_signal_stop(lmk_UvSignal* signalHandle);
+
+lmk_UvFsEvent* lmk_uv_fs_event_new(lmk_Lifetime* lifetime, lmk_Thread* thread, lmk_Context parentContext);
+lmk_UvRequest* lmk_uv_fs_event_wait(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, lmk_UvFsEvent* eventHandle, const char* path, unsigned int flags);
+int lmk_uv_fs_event_stop(lmk_UvFsEvent* eventHandle);
+
+lmk_UvFsPoll* lmk_uv_fs_poll_new(lmk_Lifetime* lifetime, lmk_Thread* thread, lmk_Context parentContext);
+lmk_UvRequest* lmk_uv_fs_poll_wait(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, lmk_UvFsPoll* pollHandle, const char* path, unsigned int interval);
+int lmk_uv_fs_poll_stop(lmk_UvFsPoll* pollHandle);
+
+lmk_UvRequest* lmk_uv_getaddrinfo(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, uv_loop_t* loop, const char* node, const char* service, const struct addrinfo* hints);
+lmk_UvRequest* lmk_uv_getnameinfo(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, uv_loop_t* loop, const struct sockaddr* address, int flags);
+void lmk_uv_freeaddrinfo(struct addrinfo* addressInfo);
+
+int lmk_uv_handle_close(lmk_UvHandleBase* handle);
 
 /**
  * @since 0.0.1

@@ -30,4 +30,7 @@ void lmk_io_printStdErr(lmk_Thread* isolate, lmk_String* str) {
 }
 
 void lmk_io_readStdIn(lmk_Thread* isolate, lmk_String* output, lmk_Task* task) {
+    (void)isolate;
+    (void)output;
+    (void)task;
 }
