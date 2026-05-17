@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdarg.h>
 #include <stdatomic.h>
+#include <stddef.h>
 #include <uv.h>
 
 #define LMK_OBJ_MAGIC0 (0xDE)
@@ -16,6 +17,12 @@
 
 #define LMK_ARENA_CAPACITY (12 * 1024)
 #define LMK_CACHELINE_SIZE (64)
+
+#if defined(__GNUC__) || defined(__clang__)
+#define LMK_CACHE_ALIGNED __attribute__((aligned(LMK_CACHELINE_SIZE)))
+#else
+#define LMK_CACHE_ALIGNED
+#endif
 
 #define null (NULL)
 #define undefined null
@@ -461,7 +468,7 @@ typedef struct __lmk_Thread {
 /**
  * This is fair to be honest.
  */
-typedef struct __lmk_Task {
+typedef struct LMK_CACHE_ALIGNED __lmk_Task {
     /**
      * The current state of this task.
      */
@@ -527,16 +534,28 @@ typedef struct __lmk_OffloadRequest {
     struct __lmk_OffloadRequest* next;
 } lmk_OffloadRequest;
 
-typedef struct __lmk_Runtime {
-    uv_loop_t* loop;
-    uv_idle_t scheduler;
-    uv_async_t wake;
+typedef struct LMK_CACHE_ALIGNED __lmk_RuntimeSchedulerState {
+    uv_mutex_t readyLock;
     atomic_uchar schedulerActive;
+    // Keep queue metadata with scheduler state to avoid false sharing with offload producers.
     size_t budget;
     size_t budgetUsed;
     lmk_Task* readyHead;
     lmk_Task* readyTail;
-    _Atomic(lmk_OffloadRequest*) completedStack;
+} lmk_RuntimeSchedulerState;
+
+typedef struct LMK_CACHE_ALIGNED __lmk_RuntimeCompletionState {
+    uv_mutex_t completedLock;
+    lmk_OffloadRequest* completedHead;
+    lmk_OffloadRequest* completedTail;
+} lmk_RuntimeCompletionState;
+
+typedef struct LMK_CACHE_ALIGNED __lmk_Runtime {
+    uv_loop_t* loop;
+    uv_idle_t scheduler;
+    uv_async_t wake;
+    lmk_RuntimeSchedulerState schedulerState;
+    lmk_RuntimeCompletionState completionState;
 } lmk_Runtime;
 
 /**

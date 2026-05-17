@@ -1,5 +1,6 @@
 
 #include <lmk/const.h>
+#include <limits.h>
 #include <string.h>
 
 static lmk_Thread** $threads = null;
@@ -24,7 +25,14 @@ static void __lmk_thread_appendToList(lmk_Thread* thread) {
 
     //? This is fine.
     if (count >= capacity) {
+        if (capacity > (SIZE_MAX / 2)) {
+            lmk_runtime_panic($mainThread, __lmk_string_new("Thread list capacity overflow detected.", 37, false));
+        }
         capacity = capacity * 2;
+
+        if (capacity > (SIZE_MAX / sizeof(lmk_Thread*))) {
+            lmk_runtime_panic($mainThread, __lmk_string_new("Thread list allocation overflow detected.", 39, false));
+        }
         $threads = __lmk_chunk_realloc($threads, sizeof(lmk_Thread*) * capacity);
     }
 

@@ -1,4 +1,5 @@
 #include <lmk/const.h>
+#include <limits.h>
 
 lmk_Thread* __lmk_thread_initPrimary() {
     lmk_Thread* thread = lmk_thread_init();
@@ -39,7 +40,14 @@ void __lmk_context_save(lmk_Thread* thread, lmk_Context context) {
 
     //? Reallocate the stack.
     if (stack->current >= stack->capacity) {
+        if (stack->capacity > (SIZE_MAX / 2)) {
+            lmk_runtime_panic($mainThread, __lmk_string_new("Thread stack capacity overflow detected.", 38, false));
+        }
         stack->capacity = stack->capacity * 2;
+
+        if (stack->capacity > (SIZE_MAX / sizeof(lmk_Context))) {
+            lmk_runtime_panic($mainThread, __lmk_string_new("Thread stack allocation overflow detected.", 40, false));
+        }
         stack->data = (lmk_Context*)__lmk_chunk_realloc(stack->data, sizeof(lmk_Context) * stack->capacity);
     }
 
@@ -49,6 +57,10 @@ void __lmk_context_save(lmk_Thread* thread, lmk_Context context) {
 
 void __lmk_context_drop(lmk_Thread* thread) {
     lmk_CallStack* stack = &thread->stack;
+    if (stack->current == (size_t)-1) {
+        return;
+    }
+
     lmk_Context context = stack->data[stack->current];
 
     //? If this is set...
