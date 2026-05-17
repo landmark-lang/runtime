@@ -98,14 +98,13 @@ lmk_UvRequest* lmk_tcp_connect_async(lmk_Lifetime* lifetime,
     if (err != 0) {
         err = uv_ip6_addr(ip, port, (struct sockaddr_in6*)&addr);
         if (err != 0) {
-            /* Return a pre-completed failed request so callers don't have
-             * to special-case the address parse failure. */
-            lmk_UvRequest* req = lmk_uv_tcp_connect(lifetime, thread->runtime,
-                                                       task, ctx, tcp,
-                                                       (const struct sockaddr*)&addr);
-            (void)req;
-            /* Already marked complete with err inside lmk_uv_tcp_connect */
-            return req;
+            /*
+             * Address parse failed.  Forward the invalid addr to
+             * lmk_uv_tcp_connect which will detect the error from
+             * uv_tcp_connect and return a pre-completed failed request.
+             */
+            return lmk_uv_tcp_connect(lifetime, thread->runtime, task, ctx,
+                                       tcp, (const struct sockaddr*)&addr);
         }
     }
 

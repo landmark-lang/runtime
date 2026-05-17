@@ -739,6 +739,11 @@ void lmk_uv_freeaddrinfo(struct addrinfo* addressInfo) {
 lmk_UvRequest* lmk_uv_stdin_read(lmk_Lifetime* lifetime, lmk_Runtime* runtime,
                                    lmk_Task* task, lmk_Context parentContext,
                                    uv_tty_t* stdin_handle, lmk_IoBuffer* buffer) {
+    /* At least one of runtime or task must be non-null so the request can
+     * be re-enqueued when the read completes. */
+    if (is_undefined(runtime) && is_undefined(task)) {
+        return null;
+    }
     /* Allocate a temporary UvHandleBase so the standard stream callbacks
      * can track pendingRead without requiring the handle to be permanently
      * registered as a lmk_UvHandleBase-owned handle. */
