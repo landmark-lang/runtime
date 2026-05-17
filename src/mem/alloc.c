@@ -1,6 +1,9 @@
 #include <lmk/const.h>
 #include <stdlib.h>
 
+/* Forward declaration for the range-ledger helper defined in lifetime.c */
+void __lmk_lifetime_ledger_insert(lmk_Lifetime* lifetime, uintptr_t start, uintptr_t end);
+
 void* lmk_chunk_alloc(lmk_Lifetime* lifetime, size_t size, int type) {
     if (is_undefined(lifetime) || !atomic_load_explicit(&lifetime->alive, memory_order_acquire)) {
         lmk_runtime_panic($mainThread, __lmk_string_new("Cannot allocate memory in an inactive lifetime.", 46, false));
@@ -31,8 +34,13 @@ void* lmk_chunk_alloc(lmk_Lifetime* lifetime, size_t size, int type) {
     lifetime->size += chunk->$size;
     lifetime->length += 1;
 
+    // Record the chunk's user-data address range in the per-lifetime ledger so
+    // that lmk_lifetime_contains / lmk_lifetime_validate_ptr can locate it later.
+    void* data = lmk_chunk_data(chunk);
+    __lmk_lifetime_ledger_insert(lifetime, (uintptr_t)data, (uintptr_t)data + size);
+
     // Do the needful.
-    return chunk->$this;
+    return data;
 }
 
 void lmk_chunk_dealloc(lmk_Lifetime* lifetime, void* mem) {
