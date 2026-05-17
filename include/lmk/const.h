@@ -420,7 +420,7 @@ typedef struct __lmk_Thread {
     /**
      * Tokio-style cooperative runtime state bound to this loop.
      */
-    lmk_Runtime runtime;
+    struct __lmk_Runtime* runtime;
 
     /**
      * Is this the primary thread?

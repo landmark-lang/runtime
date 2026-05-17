@@ -43,7 +43,9 @@ static void __lmk_thread_appendToList(lmk_Thread* thread) {
 
 lmk_Thread* lmk_thread_init() {
     lmk_Thread* thread = __lmk_chunk_alloc(sizeof(lmk_Thread));
+    memset(thread, 0, sizeof(lmk_Thread));
     thread->eventLoop = (uv_loop_t*)__lmk_chunk_alloc(sizeof(uv_loop_t));
+    thread->runtime = (lmk_Runtime*)__lmk_chunk_alloc(sizeof(lmk_Runtime));
     thread->threadID = -1;
     thread->primary = false;
 
@@ -90,7 +92,7 @@ void lmk_thread_setup(lmk_Thread* thread) {
     }
 
     // Initialize the cooperative runtime scheduler for this thread.
-    lmk_runtime_init(&thread->runtime, isolate, 256);
+    lmk_runtime_init(thread->runtime, isolate, 256);
 }
 
 lmk_Environment* lmk_env_init(lmk_Lifetime* lifetime, lmk_Thread* thread) {
@@ -113,7 +115,7 @@ int lmk_thread_start(lmk_Thread* thread, lmk_ThreadEntryPoint entry) {
     int result = uv_run(thread->eventLoop, UV_RUN_DEFAULT);
 
     // After running the event loop, clean up all memory that was allocated while it was still up and running.
-    lmk_runtime_shutdown(&thread->runtime);
+    lmk_runtime_shutdown(thread->runtime);
     while (uv_loop_alive(thread->eventLoop)) {
         uv_run(thread->eventLoop, UV_RUN_NOWAIT);
     }

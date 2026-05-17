@@ -58,7 +58,7 @@ int main(int argc, char** args) {
     int result = uv_run($mainThread->eventLoop, UV_RUN_DEFAULT);
 
     // After running the event loop, clean up all memory that was allocated while it was still up and running.
-    lmk_runtime_shutdown(&$mainThread->runtime);
+    lmk_runtime_shutdown($mainThread->runtime);
     while (uv_loop_alive($mainThread->eventLoop)) {
         uv_run($mainThread->eventLoop, UV_RUN_NOWAIT);
     }

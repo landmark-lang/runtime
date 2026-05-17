@@ -2,7 +2,7 @@
 #include <stdlib.h>
 #include <strings.h>
 
-static size_t arenaSize = -1;
+static size_t arenaSize = 0;
 
 static size_t getArenaSize() {
     size_t length = 512;
@@ -34,7 +34,7 @@ lmk_Lifetime* lmk_lifetime_new(lmk_Thread* thread, uint8_t isArena) {
 
 lmk_Lifetime* lmk_lifetime_newClass(lmk_Thread* thread, uint8_t isArena, lmk_LifetimeClass klass, lmk_Lifetime* parent) {
     //? If the arena size is still unknown....
-    if (arenaSize == -1) {
+    if (arenaSize == 0) {
         arenaSize = getArenaSize();
     }
 
@@ -119,6 +119,12 @@ void lmk_lifetime_dealloc(lmk_Lifetime* lifetime) {
     if (is_undefined(lifetime)) {
         return;
     }
+
+    if (!lmk_lifetime_canRelease(lifetime)) {
+        lmk_runtime_panic(lifetime->thread, __lmk_string_new("Attempted to deallocate a pinned lifetime while async tasks still reference it.", 78, false));
+    }
+
+    lifetime->alive = false;
 
     //? If this was not configured to use arena allocation.
     if (is_undefined(lifetime->arena)) {
@@ -327,8 +333,3 @@ void lmk_mem_dealloc(lmk_Chunk* chunk) {
     // Let all of this go.
     lmk_libc_free(chunk);
 }
-    if (!lmk_lifetime_canRelease(lifetime)) {
-        lmk_runtime_panic(lifetime->thread, __lmk_string_new("Attempted to deallocate a pinned lifetime while async tasks still reference it.", 78, false));
-    }
-
-    lifetime->alive = false;
