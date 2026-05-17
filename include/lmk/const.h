@@ -531,7 +531,7 @@ typedef struct __lmk_Runtime {
     uv_loop_t* loop;
     uv_idle_t scheduler;
     uv_async_t wake;
-    uint8_t schedulerActive;
+    atomic_uchar schedulerActive;
     size_t budget;
     size_t budgetUsed;
     lmk_Task* readyHead;
@@ -597,8 +597,8 @@ lmk_String* __lmk_string_new(const char* data, size_t length, uint8_t growable);
 void __lmk_string_destroy(lmk_String* string);
 
 // For managing memory and lifetimes.
-lmk_Lifetime* lmk_lifetime_new(lmk_Thread* thread, uint8_t isArena);
-lmk_Lifetime* lmk_lifetime_newClass(lmk_Thread* thread, uint8_t isArena, lmk_LifetimeClass klass, lmk_Lifetime* parent);
+lmk_Lifetime* lmk_lifetime_new(lmk_Thread* thread);
+lmk_Lifetime* lmk_lifetime_newClass(lmk_Thread* thread, lmk_LifetimeClass klass, lmk_Lifetime* parent);
 lmk_Arena* lmk_arena_new(size_t capacity);
 void lmk_lifetime_group(lmk_Lifetime* lifetime, lmk_Lifetime* other);
 void lmk_lifetime_dealloc(lmk_Lifetime* lifetime);
@@ -627,7 +627,7 @@ void lmk_libc_free(void* chunk);
 void* lmk_libc_malloc(size_t size);
 void* lmk_arena_alloc(lmk_Arena* arena, size_t size, int type);
 void* lmk_arena_realloc(lmk_Arena* arena, void* mem, size_t size);
-void lmk_arena_free(lmk_Arena* arena, void* mem);
+void lmk_arena_free(void* mem);
 
 // For reading memory.
 uint8_t* lmk_getRawOf(void* value);

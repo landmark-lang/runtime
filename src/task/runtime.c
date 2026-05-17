@@ -55,7 +55,7 @@ static void __lmk_runtime_scheduler_tick(uv_idle_t* handle) {
 
     if (is_undefined(runtime->readyHead)) {
         uv_idle_stop(&runtime->scheduler);
-        runtime->schedulerActive = false;
+        atomic_store_explicit(&runtime->schedulerActive, false, memory_order_release);
     }
 }
 
@@ -172,7 +172,7 @@ void lmk_runtime_init(lmk_Runtime* runtime, uv_loop_t* loop, size_t budget) {
     memset(runtime, 0, sizeof(lmk_Runtime));
     runtime->loop = loop;
     runtime->budget = budget == 0 ? 256 : budget;
-    runtime->schedulerActive = false;
+    atomic_init(&runtime->schedulerActive, false);
     atomic_init(&runtime->completedStack, null);
 
     uv_idle_init(loop, &runtime->scheduler);
@@ -205,8 +205,13 @@ void lmk_runtime_enqueue(lmk_Runtime* runtime, lmk_Task* task) {
         runtime->readyTail = task;
     }
 
-    if (unlikely(!runtime->schedulerActive)) {
-        runtime->schedulerActive = true;
+    uint8_t expected = false;
+    if (unlikely(atomic_compare_exchange_strong_explicit(
+            &runtime->schedulerActive,
+            &expected,
+            true,
+            memory_order_acq_rel,
+            memory_order_relaxed))) {
         uv_idle_start(&runtime->scheduler, __lmk_runtime_scheduler_tick);
     }
 }

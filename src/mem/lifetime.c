@@ -28,13 +28,11 @@ static size_t getArenaSize() {
     return value;
 }
 
-lmk_Lifetime* lmk_lifetime_new(lmk_Thread* thread, uint8_t isArena) {
-    return lmk_lifetime_newClass(thread, isArena, lmk_LifetimeLocal, null);
+lmk_Lifetime* lmk_lifetime_new(lmk_Thread* thread) {
+    return lmk_lifetime_newClass(thread, lmk_LifetimeLocal, null);
 }
 
-lmk_Lifetime* lmk_lifetime_newClass(lmk_Thread* thread, uint8_t isArena, lmk_LifetimeClass klass, lmk_Lifetime* parent) {
-    (void)isArena;
-
+lmk_Lifetime* lmk_lifetime_newClass(lmk_Thread* thread, lmk_LifetimeClass klass, lmk_Lifetime* parent) {
     //? If the arena size is still unknown....
     if (arenaSize == 0) {
         arenaSize = getArenaSize();
