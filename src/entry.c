@@ -33,7 +33,7 @@ static void __lmk_run_main(uv_idle_t* mainFn) {
 int main(int argc, char** args) {
     // First, set up the program arguments and all other variables that might be used in this function and during the
     // ENTIRE lifetime of the application.
-    __static = lmk_lifetime_newClass(null, true, lmk_LifetimeStatic, null);
+    __static = lmk_lifetime_newClass(null, lmk_LifetimeStatic, null);
     $mainThread = __lmk_thread_initPrimary();
     __static->thread = $mainThread;
     $typeTable = __lmk_chunk_alloc(sizeof(lmk_TypeTable));

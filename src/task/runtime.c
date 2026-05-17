@@ -35,7 +35,7 @@ static void __lmk_runtime_scheduler_tick(uv_idle_t* handle) {
     lmk_Runtime* runtime = (lmk_Runtime*)handle->data;
     runtime->budgetUsed = 0;
 
-    while (runtime->budgetUsed < runtime->budget && is_not_undefined(runtime->readyHead)) {
+    while (likely(runtime->budgetUsed < runtime->budget) && is_not_undefined(runtime->readyHead)) {
         lmk_Task* task = runtime->readyHead;
         runtime->readyHead = task->next;
         if (is_undefined(runtime->readyHead)) {
@@ -46,7 +46,7 @@ static void __lmk_runtime_scheduler_tick(uv_idle_t* handle) {
         task->state = lmk_TaskRunning;
         runtime->budgetUsed += 1;
 
-        if (is_not_undefined(task->callback)) {
+        if (likely(is_not_undefined(task->callback))) {
             task->callback(task, task->data);
         } else {
             lmk_task_complete(task);
@@ -55,17 +55,23 @@ static void __lmk_runtime_scheduler_tick(uv_idle_t* handle) {
 
     if (is_undefined(runtime->readyHead)) {
         uv_idle_stop(&runtime->scheduler);
+        atomic_store_explicit(&runtime->schedulerActive, false, memory_order_release);
     }
 }
 
 static void __lmk_runtime_process_completions(uv_async_t* asyncHandle) {
     lmk_Runtime* runtime = (lmk_Runtime*)asyncHandle->data;
+    lmk_OffloadRequest* head = atomic_exchange_explicit(&runtime->completedStack, null, memory_order_acquire);
 
-    uv_mutex_lock(&runtime->offloadLock);
-    lmk_OffloadRequest* head = runtime->completedHead;
-    runtime->completedHead = null;
-    runtime->completedTail = null;
-    uv_mutex_unlock(&runtime->offloadLock);
+    // Workers push in stack order; reverse for FIFO completion processing.
+    lmk_OffloadRequest* reversed = null;
+    while (is_not_undefined(head)) {
+        lmk_OffloadRequest* next = head->next;
+        head->next = reversed;
+        reversed = head;
+        head = next;
+    }
+    head = reversed;
 
     while (is_not_undefined(head)) {
         lmk_OffloadRequest* next = head->next;
@@ -87,19 +93,15 @@ static void __lmk_runtime_process_completions(uv_async_t* asyncHandle) {
 static void __lmk_runtime_execute_work(uv_work_t* req) {
     lmk_OffloadRequest* work = (lmk_OffloadRequest*)req->data;
     work->result = work->worker(work->payload);
-
-    uv_mutex_lock(&work->runtime->offloadLock);
-    work->next = null;
-
-    if (is_undefined(work->runtime->completedHead)) {
-        work->runtime->completedHead = work;
-        work->runtime->completedTail = work;
-    } else {
-        work->runtime->completedTail->next = work;
-        work->runtime->completedTail = work;
-    }
-
-    uv_mutex_unlock(&work->runtime->offloadLock);
+    lmk_OffloadRequest* observed = atomic_load_explicit(&work->runtime->completedStack, memory_order_relaxed);
+    do {
+        work->next = observed;
+    } while (!atomic_compare_exchange_weak_explicit(
+        &work->runtime->completedStack,
+        &observed,
+        work,
+        memory_order_release,
+        memory_order_relaxed));
     uv_async_send(&work->runtime->wake);
 }
 
@@ -170,7 +172,8 @@ void lmk_runtime_init(lmk_Runtime* runtime, uv_loop_t* loop, size_t budget) {
     memset(runtime, 0, sizeof(lmk_Runtime));
     runtime->loop = loop;
     runtime->budget = budget == 0 ? 256 : budget;
-    uv_mutex_init(&runtime->offloadLock);
+    atomic_init(&runtime->schedulerActive, false);
+    atomic_init(&runtime->completedStack, null);
 
     uv_idle_init(loop, &runtime->scheduler);
     runtime->scheduler.data = runtime;
@@ -183,7 +186,6 @@ void lmk_runtime_shutdown(lmk_Runtime* runtime) {
     uv_idle_stop(&runtime->scheduler);
     uv_close((uv_handle_t*)&runtime->scheduler, null);
     uv_close((uv_handle_t*)&runtime->wake, null);
-    uv_mutex_destroy(&runtime->offloadLock);
 }
 
 void lmk_runtime_enqueue(lmk_Runtime* runtime, lmk_Task* task) {
@@ -203,7 +205,15 @@ void lmk_runtime_enqueue(lmk_Runtime* runtime, lmk_Task* task) {
         runtime->readyTail = task;
     }
 
-    uv_idle_start(&runtime->scheduler, __lmk_runtime_scheduler_tick);
+    uint8_t expected = false;
+    if (unlikely(atomic_compare_exchange_strong_explicit(
+            &runtime->schedulerActive,
+            &expected,
+            true,
+            memory_order_acq_rel,
+            memory_order_relaxed))) {
+        uv_idle_start(&runtime->scheduler, __lmk_runtime_scheduler_tick);
+    }
 }
 
 lmk_Task* lmk_task_spawn(lmk_Runtime* runtime, lmk_TaskCallback callback, void* data, lmk_Lifetime* localLifetime, lmk_Lifetime* objectLifetime) {
@@ -236,6 +246,9 @@ int lmk_runtime_offload(lmk_Runtime* runtime, lmk_Task* task, lmk_OffloadWork wo
     }
 
     lmk_OffloadRequest* request = (lmk_OffloadRequest*)lmk_libc_malloc(sizeof(lmk_OffloadRequest));
+    if (is_undefined(request)) {
+        return UV_ENOMEM;
+    }
     memset(request, 0, sizeof(lmk_OffloadRequest));
 
     request->runtime = runtime;
@@ -246,7 +259,11 @@ int lmk_runtime_offload(lmk_Runtime* runtime, lmk_Task* task, lmk_OffloadWork wo
     request->work.data = request;
 
     task->state = lmk_TaskBlocked;
-    return uv_queue_work(runtime->loop, &request->work, __lmk_runtime_execute_work, __lmk_runtime_after_work);
+    int status = uv_queue_work(runtime->loop, &request->work, __lmk_runtime_execute_work, __lmk_runtime_after_work);
+    if (status < 0) {
+        lmk_libc_free(request);
+    }
+    return status;
 }
 
 lmk_Completer* lmk_completer_new(lmk_Lifetime* lifetime, lmk_CompleterPoll poll, void* userData) {
