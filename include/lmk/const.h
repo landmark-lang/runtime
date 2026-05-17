@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <uv.h>
 
 #define LMK_OBJ_MAGIC0 (0xDE)
@@ -14,6 +15,7 @@
 #define LMK_IO_STDERR (2)
 
 #define LMK_ARENA_CAPACITY (12 * 1024)
+#define LMK_CACHELINE_SIZE (64)
 
 #define null (NULL)
 #define undefined null
@@ -27,6 +29,14 @@
 #define unsafe
 #define public
 #define exclusive
+
+#if defined(__GNUC__) || defined(__clang__)
+#define likely(x) __builtin_expect(!!(x), 1)
+#define unlikely(x) __builtin_expect(!!(x), 0)
+#else
+#define likely(x) (x)
+#define unlikely(x) (x)
+#endif
 
 // Define all the structs ahead of time.
 struct __lmk_Chunk;
@@ -331,12 +341,12 @@ typedef struct __lmk_Lifetime {
     /**
      * Number of async users currently pinning this lifetime.
      */
-    size_t pinCount;
+    atomic_size_t pinCount;
 
     /**
      * Whether this lifetime is still valid for allocations/references.
      */
-    uint8_t alive;
+    atomic_uchar alive;
 } lmk_Lifetime;
 
 /**
@@ -521,13 +531,12 @@ typedef struct __lmk_Runtime {
     uv_loop_t* loop;
     uv_idle_t scheduler;
     uv_async_t wake;
-    uv_mutex_t offloadLock;
+    uint8_t schedulerActive;
     size_t budget;
     size_t budgetUsed;
     lmk_Task* readyHead;
     lmk_Task* readyTail;
-    lmk_OffloadRequest* completedHead;
-    lmk_OffloadRequest* completedTail;
+    _Atomic(lmk_OffloadRequest*) completedStack;
 } lmk_Runtime;
 
 /**
@@ -614,8 +623,8 @@ lmk_Type lmk_table_typeOf(void* addr);
 // For managing memory kind of.
 void* lmk_chunk_alloc(lmk_Lifetime* lifetime, size_t size, int type);
 void lmk_chunk_dealloc(lmk_Lifetime* lifetime, void* mem);
-void lmk_libc_free(unsafe void* chunk);
-void* lmk_libc_malloc(unsafe size_t size);
+void lmk_libc_free(void* chunk);
+void* lmk_libc_malloc(size_t size);
 void* lmk_arena_alloc(lmk_Arena* arena, size_t size, int type);
 void* lmk_arena_realloc(lmk_Arena* arena, void* mem, size_t size);
 void lmk_arena_free(lmk_Arena* arena, void* mem);

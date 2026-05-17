@@ -2,21 +2,14 @@
 #include <stdlib.h>
 
 void* lmk_chunk_alloc(lmk_Lifetime* lifetime, size_t size, int type) {
-    if (is_undefined(lifetime) || !lifetime->alive) {
+    if (is_undefined(lifetime) || !atomic_load_explicit(&lifetime->alive, memory_order_acquire)) {
         lmk_runtime_panic($mainThread, __lmk_string_new("Cannot allocate memory in an inactive lifetime.", 46, false));
     }
 
-    lmk_Chunk* chunk = null;
-
-    //? If this is arena allocated...
     if (is_undefined(lifetime->arena)) {
-        chunk = lmk_mem_alloc(size, type);
+        lifetime->arena = lmk_arena_new(LMK_ARENA_CAPACITY);
     }
-
-    //? Since this has an arena...
-    else {
-        chunk = lmk_arena_allocChunk(lifetime->arena, size, type);
-    }
+    lmk_Chunk* chunk = lmk_arena_allocChunk(lifetime->arena, size, type);
 
     // This is fine.
     chunk->lifetime = lifetime;
@@ -78,21 +71,13 @@ void lmk_chunk_dealloc(lmk_Lifetime* lifetime, void* mem) {
     chunk->next = null;
     chunk->previous = null;
 
-    //? Free the memory used by this chunk if it was allocated using the "linear" allocation model.
-    if (is_undefined(lifetime->arena)) {
-        lmk_mem_dealloc(chunk);
-    }
-
-    //? If this was allocated with the arena allocation strategy...
-    else {
-        lmk_arena_free(lifetime->arena, mem);
-    }
+    // Arena-backed memory is released in bulk at lifetime teardown.
 }
 
-void lmk_libc_free(unsafe void* chunk) {
+void lmk_libc_free(void* chunk) {
     free(chunk);
 }
 
-void* lmk_libc_malloc(unsafe size_t size) {
+void* lmk_libc_malloc(size_t size) {
     return calloc(1, size);
 }

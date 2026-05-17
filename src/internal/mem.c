@@ -1,5 +1,4 @@
 #include <lmk/const.h>
-#include <string.h>
 
 void* __lmk_chunk_alloc(size_t size) {
     return lmk_chunk_alloc(__static, size, 0);
@@ -25,29 +24,11 @@ void* __lmk_chunk_realloc(void* ptr, size_t size) {
         return ptr;
     }
 
-    // Do the needful ourselves....
-    void* data = null;
-
-    //? Then you can just drop this.
-    if (previous->lifetime->arena) {
-        data = lmk_arena_realloc(previous->lifetime->arena, ptr, size);
+    if (is_undefined(previous->lifetime) || is_undefined(previous->lifetime->arena)) {
+        lmk_runtime_panic($mainThread, __lmk_string_new("Runtime internal realloc requires arena-backed lifetime ownership.", 64, false));
     }
 
-    //? Since this was not allocated using an arena.
-    else {
-        // First, initialize this.
-        data = __lmk_chunk_alloc(size);
-
-        //? If the size of this chunk is less than the previous chunk...
-        if (size < previous->$size) {
-            memcpy(data, ptr, size);
-        } else {
-            memcpy(data, ptr, previous->$size);
-        }
-    }
-
-    // Return the data in the chunk.
-    return data;
+    return lmk_arena_realloc(previous->lifetime->arena, ptr, size);
 }
 
 void* __lmk_chunk_calloc(size_t count, size_t size) {

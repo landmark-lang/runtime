@@ -33,6 +33,8 @@ lmk_Lifetime* lmk_lifetime_new(lmk_Thread* thread, uint8_t isArena) {
 }
 
 lmk_Lifetime* lmk_lifetime_newClass(lmk_Thread* thread, uint8_t isArena, lmk_LifetimeClass klass, lmk_Lifetime* parent) {
+    (void)isArena;
+
     //? If the arena size is still unknown....
     if (arenaSize == 0) {
         arenaSize = getArenaSize();
@@ -49,17 +51,12 @@ lmk_Lifetime* lmk_lifetime_newClass(lmk_Thread* thread, uint8_t isArena, lmk_Lif
     lifetime->next = null;
     lifetime->last = null;
     lifetime->group = null;
-    lifetime->arena = null;
+    lifetime->arena = lmk_arena_new(arenaSize);
     lifetime->thread = thread;
     lifetime->klass = klass;
     lifetime->parent = parent;
-    lifetime->pinCount = 0;
-    lifetime->alive = true;
-
-    //? If this is arena allocated...
-    if (isArena) {
-        lifetime->arena = lmk_arena_new(arenaSize);
-    }
+    atomic_init(&lifetime->pinCount, 0);
+    atomic_init(&lifetime->alive, true);
 
     // Return this one.
     return lifetime;
@@ -77,21 +74,32 @@ void lmk_lifetime_pin(lmk_Lifetime* lifetime) {
     if (is_undefined(lifetime)) {
         return;
     }
-    lifetime->pinCount += 1;
+    atomic_fetch_add_explicit(&lifetime->pinCount, 1, memory_order_relaxed);
 }
 
 void lmk_lifetime_unpin(lmk_Lifetime* lifetime) {
-    if (is_undefined(lifetime) || lifetime->pinCount == 0) {
+    if (is_undefined(lifetime)) {
         return;
     }
-    lifetime->pinCount -= 1;
+
+    size_t current = atomic_load_explicit(&lifetime->pinCount, memory_order_relaxed);
+    while (current > 0) {
+        if (atomic_compare_exchange_weak_explicit(
+                &lifetime->pinCount,
+                &current,
+                current - 1,
+                memory_order_release,
+                memory_order_relaxed)) {
+            return;
+        }
+    }
 }
 
 uint8_t lmk_lifetime_canRelease(lmk_Lifetime* lifetime) {
     if (is_undefined(lifetime)) {
         return true;
     }
-    return lifetime->pinCount == 0;
+    return atomic_load_explicit(&lifetime->pinCount, memory_order_acquire) == 0;
 }
 
 void lmk_lifetime_group(lmk_Lifetime* lifetime, lmk_Lifetime* other) {
@@ -124,7 +132,7 @@ void lmk_lifetime_dealloc(lmk_Lifetime* lifetime) {
         lmk_runtime_panic(lifetime->thread, __lmk_string_new("Attempted to deallocate a pinned lifetime while async tasks still reference it.", 78, false));
     }
 
-    lifetime->alive = false;
+    atomic_store_explicit(&lifetime->alive, false, memory_order_release);
 
     //? If this was not configured to use arena allocation.
     if (is_undefined(lifetime->arena)) {

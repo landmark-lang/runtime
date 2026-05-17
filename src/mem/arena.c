@@ -1,6 +1,8 @@
 #include <lmk/const.h>
 #include <string.h>
 #include <strings.h>
+#include <stddef.h>
+#include <stdalign.h>
 
 lmk_Arena *lmk_arena_new(size_t capacity) {
     lmk_Arena *arena = (lmk_Arena *)lmk_libc_malloc(sizeof(lmk_Arena));
@@ -12,8 +14,16 @@ lmk_Arena *lmk_arena_new(size_t capacity) {
     return arena;
 }
 
+static size_t __lmk_align_up(size_t value, size_t alignment) {
+    return (value + (alignment - 1)) & ~(alignment - 1);
+}
+
 static lmk_Arena *lmk_arena_makeChild(lmk_Arena *parent, size_t required) {
-    lmk_Arena *arena = lmk_arena_new(parent->capacity + required);
+    size_t nextCapacity = parent->capacity * 2;
+    if (nextCapacity < required) {
+        nextCapacity = required;
+    }
+    lmk_Arena *arena = lmk_arena_new(nextCapacity);
 
     //? If this is the first entry...
     if (is_undefined(parent->next)) {
@@ -68,7 +78,7 @@ static void lmk_arena_destroy(lmk_Arena *arena) {
 
 lmk_Chunk *lmk_arena_allocChunk(lmk_Arena *arena, size_t size, int type) {
     lmk_Arena *current = arena;
-    size_t required = size + sizeof(lmk_Chunk);
+    size_t required = __lmk_align_up(size + sizeof(lmk_Chunk), alignof(max_align_t));
 
     // While there is still more space to be given...
     while (current->capacity < current->size + required) {
@@ -84,7 +94,7 @@ lmk_Chunk *lmk_arena_allocChunk(lmk_Arena *arena, size_t size, int type) {
 
     // Handle the memory related stuff here.
     uint8_t *data = &current->data[current->size];
-    current->size += size + sizeof(lmk_Chunk);
+    current->size += required;
 
     // Modify and then build the memory here.
     lmk_Chunk *mem = (lmk_Chunk *)data;
@@ -129,24 +139,20 @@ void *lmk_arena_realloc(lmk_Arena *arena, void *mem, size_t size) {
 
     //? Since we can be fine...
     void *result = lmk_arena_alloc(arena, size, chunk->$type);
-    memcpy(result, chunk->$this, size);
+    size_t copySize = chunk->$size < size ? chunk->$size : size;
+    memcpy(result, chunk->$this, copySize);
 
     //? Return this.
     return result;
 }
 
 void lmk_arena_free(lmk_Arena *arena, void *mem) {
+    (void)arena;
+
     // If this could not be validated...
     if (!lmk_alloc_validate(mem)) {
         lmk_runtime_panic($mainThread, __lmk_string_new("Cannot deallocate any memory inside of an arena if it was not allocated using the Landmark runtime.", 99, false));
     }
-
-    //? Next, we just zero it out from where it starts...
-    lmk_Chunk *chunk = lmk_alloc_getChunk(mem);
-    size_t required = chunk->$size + sizeof(lmk_Chunk);
-
-    //? Zero it out absolutely and do not modify the size of the Arena. Otherwise, everything would come crashing down.
-    memset(chunk, 0, required);
 }
 
 void lmk_arena_deallocate(lmk_Arena *arena) {
