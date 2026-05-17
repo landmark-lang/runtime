@@ -99,19 +99,19 @@ static uint8_t __lmk_mul_overflow_size(size_t left, size_t right, size_t* out) {
 static void __lmk_task_pool_expand(void) {
     size_t totalSize = 0;
     if (__lmk_mul_overflow_size(sizeof(lmk_Task), $taskPoolBlockSize, &totalSize)) {
-        lmk_runtime_panic($mainThread, __lmk_string_new("Task pool expansion overflow detected.", 36, false));
+        lmk_runtime_panic($mainThread, __lmk_string_new("Task pool expansion overflow detected.", 38, false));
     }
 
     lmk_TaskPoolBlock* block = (lmk_TaskPoolBlock*)lmk_libc_malloc(sizeof(lmk_TaskPoolBlock));
     if (is_undefined(block)) {
-        lmk_runtime_panic($mainThread, __lmk_string_new("Unable to allocate task pool block metadata.", 42, false));
+        lmk_runtime_panic($mainThread, __lmk_string_new("Unable to allocate task pool block metadata.", 44, false));
     }
 
     block->count = $taskPoolBlockSize;
     block->tasks = (lmk_Task*)lmk_libc_malloc(totalSize);
     if (is_undefined(block->tasks)) {
         lmk_libc_free(block);
-        lmk_runtime_panic($mainThread, __lmk_string_new("Unable to allocate task pool block storage.", 41, false));
+        lmk_runtime_panic($mainThread, __lmk_string_new("Unable to allocate task pool block storage.", 43, false));
     }
     block->next = $taskPoolBlocks;
     $taskPoolBlocks = block;
@@ -461,7 +461,7 @@ lmk_Task* lmk_task_spawn_completer(lmk_Runtime* runtime, lmk_Completer* complete
 lmk_FrameCapture* lmk_frame_capture(lmk_Lifetime* lifetime, size_t count, ...) {
     size_t valuesSize = 0;
     if (__lmk_mul_overflow_size(sizeof(void*), count, &valuesSize)) {
-        lmk_runtime_panic($mainThread, __lmk_string_new("Frame capture allocation overflow detected.", 42, false));
+        lmk_runtime_panic($mainThread, __lmk_string_new("Frame capture allocation overflow detected.", 43, false));
     }
 
     lmk_FrameCapture* capture = (lmk_FrameCapture*)lmk_chunk_alloc(lifetime, sizeof(lmk_FrameCapture), lmk_TypeAny);

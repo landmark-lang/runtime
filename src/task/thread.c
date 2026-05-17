@@ -26,12 +26,12 @@ static void __lmk_thread_appendToList(lmk_Thread* thread) {
     //? This is fine.
     if (count >= capacity) {
         if (capacity > (SIZE_MAX / 2)) {
-            lmk_runtime_panic($mainThread, __lmk_string_new("Thread list capacity overflow detected.", 37, false));
+            lmk_runtime_panic($mainThread, __lmk_string_new("Thread list capacity overflow detected.", 40, false));
         }
         capacity = capacity * 2;
 
         if (capacity > (SIZE_MAX / sizeof(lmk_Thread*))) {
-            lmk_runtime_panic($mainThread, __lmk_string_new("Thread list allocation overflow detected.", 39, false));
+            lmk_runtime_panic($mainThread, __lmk_string_new("Thread list allocation overflow detected.", 41, false));
         }
         $threads = __lmk_chunk_realloc($threads, sizeof(lmk_Thread*) * capacity);
     }

@@ -34,7 +34,7 @@ void* __lmk_chunk_realloc(void* ptr, size_t size) {
 
 void* __lmk_chunk_calloc(size_t count, size_t size) {
     if (count != 0 && size > (SIZE_MAX / count)) {
-        lmk_runtime_panic($mainThread, __lmk_string_new("Overflow detected while allocating zeroed runtime memory.", 57, false));
+        lmk_runtime_panic($mainThread, __lmk_string_new("Overflow detected while allocating zeroed runtime memory.", 58, false));
     }
     return lmk_chunk_alloc(__static, count * size, 0);
 }
