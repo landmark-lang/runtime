@@ -198,6 +198,29 @@ typedef struct __lmk_String {
     uint8_t* data;
 } lmk_String;
 
+/**
+ * @since 0.0.2
+ * @brief A single Java-style runtime annotation attached to a type, struct property, or function.
+ *
+ * Annotations are statically allocated (e.g. as compile-time constants) and therefore carry
+ * const pointers.  The reflection engine never owns or copies annotation data — it only references it.
+ */
+typedef struct __lmk_Annotation {
+    /**
+     * The annotation name, e.g. "Nullable", "Deprecated", "SerializedName".
+     * Not NUL-terminated by convention; use nameLen for safe access.
+     */
+    const char* name;
+    size_t nameLen;
+
+    /**
+     * Optional annotation value string, e.g. the new-name argument for "@Deprecated(replacement)".
+     * NULL when the annotation carries no value.  Not NUL-terminated; use valueLen.
+     */
+    const char* value;
+    size_t valueLen;
+} lmk_Annotation;
+
 typedef struct __lmk_TypeInfo {
     /**
      * The name of this type.
@@ -213,6 +236,19 @@ typedef struct __lmk_TypeInfo {
      * The expected size of every instance of this type.
      */
     size_t size;
+
+    /**
+     * @since 0.0.2
+     * Pointer to a statically-allocated array of annotations applied to this type.
+     * NULL when there are no annotations.  The reflection engine never frees this pointer.
+     */
+    const lmk_Annotation* annotations;
+
+    /**
+     * @since 0.0.2
+     * Number of entries in the annotations array.
+     */
+    size_t annotationCount;
 } lmk_Type;
 
 /**
@@ -843,6 +879,41 @@ void lmk_table_init(size_t capacity);
 void lmk_table_set(int position, lmk_Type type);
 lmk_Type lmk_table_initType(const char* alias, int length, int code, size_t size);
 lmk_Type lmk_table_typeOf(void* addr);
+
+/**
+ * @since 0.0.2
+ * @brief Runtime reflection API — built on top of the pruned lmk_Chunk shadow header.
+ *
+ * All functions below are safe to call on any pointer produced by lmk_chunk_alloc.
+ * Passing an unrecognised pointer (one whose backing chunk fails magic-byte validation)
+ * causes lmk_reflect_type_of / lmk_reflect_size_of to return sentinel values rather than
+ * panicking, making them safe to use in defensive assertions without crashing production code.
+ */
+
+/**
+ * Return the lmk_Type descriptor for the object at @p addr.
+ * Falls back to lmk_TypeUnsafeAny if @p addr is not a Landmark-managed allocation.
+ */
+lmk_Type lmk_reflect_type_of(void* addr);
+
+/**
+ * Return the allocation size (bytes of user data, excluding the chunk header) for the object
+ * at @p addr.  Returns 0 for unrecognised pointers.
+ */
+size_t lmk_reflect_size_of(void* addr);
+
+/**
+ * Search the annotation list of @p type for an annotation whose name matches @p name
+ * (compared by length then byte content; not NUL-terminated).
+ * Returns a pointer to the matching lmk_Annotation entry, or NULL if not found.
+ */
+const lmk_Annotation* lmk_reflect_get_annotation(const lmk_Type* type, const char* name, size_t nameLen);
+
+/**
+ * Convenience wrapper: look up the runtime type of @p addr and then search its annotation
+ * list for @p name.  Returns NULL if @p addr is unmanaged or the annotation is absent.
+ */
+const lmk_Annotation* lmk_reflect_get_object_annotation(void* addr, const char* name, size_t nameLen);
 
 // For managing memory kind of.
 void* lmk_chunk_alloc(lmk_Lifetime* lifetime, size_t size, int type);
