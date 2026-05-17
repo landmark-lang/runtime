@@ -1,5 +1,6 @@
 #include <lmk/const.h>
 #include <limits.h>
+#include <stdlib.h>
 #include <string.h>
 
 typedef struct __lmk_ThreadStartData {
