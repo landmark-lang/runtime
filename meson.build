@@ -31,6 +31,12 @@ sources = [
     'src/io/console.c',
     'src/io/libuv.c',
 
+    # High-level I/O abstractions.
+    'src/io/landmark_console.c',
+    'src/io/landmark_dns.c',
+    'src/io/landmark_fs.c',
+    'src/io/landmark_tcp.c',
+
     # Memory
     'src/mem/alloc.c',
     'src/mem/arena.c',
@@ -49,10 +55,51 @@ sources = [
 ]
 
 # Building the entire thing.
-static_library(
+lmk_rt = static_library(
     'lmk_rt', sources,
     install : true,
     c_args : lib_args,
     include_directories : incdir,
     dependencies : [libuv, sqlite, raylib]
+)
+
+# -------------------------------------------------------------------------
+# Example executables
+# Each example defines lmk_main() and links against the runtime library.
+# The runtime's entry.c supplies main(), so examples must NOT define their
+# own main() — they only define lmk_main(lmk_Environment* env).
+# -------------------------------------------------------------------------
+
+example_args      = ['-Wall', '-g', '-pthread']
+example_link_args = ['-no-pie']
+example_deps = [libuv, sqlite, raylib]
+
+executable(
+    'example_console_streaming',
+    'examples/console_streaming/main.c',
+    c_args : example_args,
+    link_args : example_link_args,
+    include_directories : incdir,
+    link_with : lmk_rt,
+    dependencies : example_deps,
+)
+
+executable(
+    'example_dns_resolution',
+    'examples/dns_resolution/main.c',
+    c_args : example_args,
+    link_args : example_link_args,
+    include_directories : incdir,
+    link_with : lmk_rt,
+    dependencies : example_deps,
+)
+
+executable(
+    'example_tcp_echo_server',
+    'examples/tcp_echo_server/main.c',
+    c_args : example_args,
+    link_args : example_link_args,
+    include_directories : incdir,
+    link_with : lmk_rt,
+    dependencies : example_deps,
 )

@@ -16,6 +16,10 @@ lmk_Thread* $mainThread = null;
 lmk_Lifetime* __static = null;
 
 static void __lmk_run_main(uv_idle_t* mainFn) {
+    // Save the args pointer before freeing the idle handle so we don't
+    // access mainFn->data after it has been logically deallocated.
+    char** args = (char**)mainFn->data;
+
     // We only want to call this once.
     uv_idle_stop(mainFn);
     __lmk_chunk_dealloc(mainFn);
@@ -24,7 +28,7 @@ static void __lmk_run_main(uv_idle_t* mainFn) {
     lmk_io_printStdout($mainThread, __lmk_string_new("Hello World from the Landmark runtime!\n", 39, false));
 
     //? Initialize the environment.
-    lmk_main(__lmk_env_init(mainFn->data));
+    lmk_main(__lmk_env_init(args));
 }
 
 /**

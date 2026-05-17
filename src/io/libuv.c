@@ -712,6 +712,72 @@ void lmk_uv_freeaddrinfo(struct addrinfo* addressInfo) {
     uv_freeaddrinfo(addressInfo);
 }
 
+/*
+ * lmk_uv_stdin_read — async read from a raw stdin TTY handle.
+ *
+ * Unlike lmk_uv_stream_read, this function works with streams that do NOT
+ * have a pre-existing lmk_UvHandleBase attached to their ->data field (e.g.
+ * the thread's raw uv_tty_t* stdIn set up during lmk_thread_setup).  It
+ * creates a temporary lmk_UvHandleBase in `lifetime`, attaches it to the
+ * stream, and issues uv_read_start using the standard internal callbacks.
+ *
+ * After the single-shot read completes the base remains in the arena until
+ * `lifetime` is released; subsequent reads will replace ->data with a fresh
+ * base, so concurrent re-use of the same handle is safe as long as only one
+ * read is in flight at a time.
+ *
+ * Parameters
+ *   lifetime      — arena lifetime that owns the request and temp base.
+ *   runtime       — scheduler to re-enqueue the task on completion.
+ *   task          — task to resume; may be null for fire-and-check usage.
+ *   parentContext — context whose lifetimes are pinned during the read.
+ *   stdin_handle  — the raw uv_tty_t* from lmk_Thread->stdIn.
+ *   buffer        — pre-allocated IoBuffer (capacity bytes available).
+ *
+ * Returns a lmk_UvRequest* that can be polled via lmk_uv_request_completer.
+ */
+lmk_UvRequest* lmk_uv_stdin_read(lmk_Lifetime* lifetime, lmk_Runtime* runtime,
+                                   lmk_Task* task, lmk_Context parentContext,
+                                   uv_tty_t* stdin_handle, lmk_IoBuffer* buffer) {
+    /* Allocate a temporary UvHandleBase so the standard stream callbacks
+     * can track pendingRead without requiring the handle to be permanently
+     * registered as a lmk_UvHandleBase-owned handle. */
+    lmk_UvHandleBase* base =
+        (lmk_UvHandleBase*)lmk_chunk_alloc(lifetime, sizeof(lmk_UvHandleBase),
+                                             lmk_TypeStream);
+    memset(base, 0, sizeof(lmk_UvHandleBase));
+    base->runtime = is_not_undefined(runtime) ? runtime
+                    : (is_not_undefined(task) ? task->runtime : null);
+    base->context  = parentContext;
+    base->lifetime = lifetime;
+    base->handle   = (uv_handle_t*)stdin_handle;
+    atomic_init(&base->open, true);
+    atomic_init(&base->closing, false);
+    __lmk_uv_pin_context(lifetime, parentContext,
+                          &base->staticLifetime,
+                          &base->localLifetime,
+                          &base->objectLifetime);
+
+    /* Build the request. */
+    lmk_UvRequest* request = __lmk_uv_request_new(lifetime, runtime, task,
+                                                    parentContext,
+                                                    lmk_UvRequestStreamRead);
+    request->buffer      = buffer;
+    request->handleOwner = base;
+    base->pendingRead    = request;
+
+    /* Attach our base to the handle and start reading. */
+    stdin_handle->data = base;
+    int status = uv_read_start((uv_stream_t*)stdin_handle,
+                                __lmk_uv_on_stream_alloc,
+                                __lmk_uv_on_stream_read);
+    if (status < 0) {
+        stdin_handle->data = null;
+        __lmk_uv_request_finish(request, status, 0);
+    }
+    return request;
+}
+
 int lmk_uv_handle_close(lmk_UvHandleBase* handle) {
     if (is_undefined(handle) || is_undefined(handle->handle)) {
         return UV_EINVAL;
