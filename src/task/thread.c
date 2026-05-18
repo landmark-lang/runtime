@@ -134,7 +134,7 @@ static lmk_String* __lmk_thread_make_name(const char* requestedName) {
         unsigned long long id = atomic_fetch_add_explicit(&$threadNameCounter, 1, memory_order_acq_rel) + 1ULL;
         int written = snprintf(generated, sizeof(generated), "thread-%llu", id);
         if (written < 0) {
-            source = "thread-0";
+            source = "thread-unknown";
         } else {
             source = generated;
         }

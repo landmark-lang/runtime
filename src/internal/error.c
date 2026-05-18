@@ -49,7 +49,7 @@ void __lmk_runtime_invoke_on_panic(lmk_Thread* thread, lmk_LandmarkError* error)
     }
 
     lmk_Context context = __lmk_hook_context_for_thread(thread);
-    lmk$onPanic(null, context, error, thread);
+    lmk$onPanic(null, context, thread, error);
 }
 
 void __lmk_runtime_invoke_on_exit(lmk_Thread* thread, int exitCode) {
