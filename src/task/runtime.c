@@ -30,7 +30,7 @@ static uv_mutex_t $taskPoolLock;
 static atomic_uchar $taskPoolLockReady = false;
 static lmk_GlobalTaskQueue $globalQueue = {0};
 
-static void __lmk_runtime_terminate_with_error(lmk_Runtime* runtime, lmk_Task* task) {
+static void __lmk_runtime_handle_unhandled_error(lmk_Runtime* runtime, lmk_Task* task) {
     if (is_undefined(runtime) || is_undefined(task) || is_undefined(task->exception)) {
         return;
     }
@@ -379,7 +379,7 @@ static void __lmk_runtime_scheduler_tick(uv_idle_t* handle) {
                     lmk_task_complete(task);
                 }
             } else {
-                __lmk_runtime_terminate_with_error(runtime, task);
+                __lmk_runtime_handle_unhandled_error(runtime, task);
                 lmk_task_release(task);
                 uv_idle_stop(&runtime->scheduler);
                 atomic_store_explicit(&runtime->schedulerState.schedulerActive, false, memory_order_release);
