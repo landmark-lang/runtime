@@ -526,6 +526,12 @@ void lmk_runtime_init(lmk_Runtime* runtime, uv_loop_t* loop, size_t budget) {
 
     uv_async_init(loop, &runtime->wake, __lmk_runtime_on_wake);
     runtime->wake.data = runtime;
+    /*
+     * Keep wake notifications functional but do not let this internal async
+     * handle keep uv_run(UV_RUN_DEFAULT) alive after user work is done.
+     * Outstanding I/O requests/handles still keep the loop alive as expected.
+     */
+    uv_unref((uv_handle_t*)&runtime->wake);
 }
 
 void lmk_runtime_shutdown(lmk_Runtime* runtime) {
