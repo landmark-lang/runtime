@@ -24,9 +24,6 @@ static void __lmk_run_main(uv_idle_t* mainFn) {
     uv_idle_stop(mainFn);
     __lmk_chunk_dealloc(mainFn);
 
-    // Then move one.
-    lmk_io_printStdout($mainThread, __lmk_string_new("Hello World from the Landmark runtime!\n", 39, false));
-
     //? Initialize the environment.
     lmk_main(__lmk_env_init(args));
 }
