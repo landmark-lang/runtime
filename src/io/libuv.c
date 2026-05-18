@@ -62,6 +62,11 @@ static void __lmk_uv_request_finish(lmk_UvRequest* request, int status, ssize_t 
     request->status = status;
     request->result = result;
 
+    if (is_not_undefined(request->ttyStream)) {
+        lmk_tty_stream_release(request->ttyStream);
+        request->ttyStream = null;
+    }
+
     if (is_not_undefined(request->handleOwner)) {
         if (request->handleOwner->pendingRead == request) {
             request->handleOwner->pendingRead = null;
@@ -118,6 +123,37 @@ static size_t __lmk_uv_sockaddr_size(const struct sockaddr* address) {
     return address->sa_family == AF_INET6 ? sizeof(struct sockaddr_in6) : sizeof(struct sockaddr_in);
 }
 
+static lmk_LandmarkTTYStream** __lmk_uv_thread_tty_slot(lmk_Thread* thread, uv_file fd) {
+    if (is_undefined(thread)) {
+        return null;
+    }
+    if (fd == LMK_IO_STDIN) {
+        return &thread->stdIn;
+    }
+    if (fd == LMK_IO_STDOUT) {
+        return &thread->stdOut;
+    }
+    if (fd == LMK_IO_STDERR) {
+        return &thread->stdErr;
+    }
+    return null;
+}
+
+static void __lmk_uv_on_tty_closed(uv_handle_t* handle) {
+    lmk_LandmarkTTYStream* stream = (lmk_LandmarkTTYStream*)handle->data;
+    if (is_undefined(stream)) {
+        return;
+    }
+
+    atomic_store_explicit(&stream->open, false, memory_order_release);
+    atomic_store_explicit(&stream->closing, false, memory_order_release);
+    lmk_LandmarkTTYStream** slot = __lmk_uv_thread_tty_slot(stream->thread, stream->fd);
+    if (is_not_undefined(slot) && *slot == stream) {
+        *slot = null;
+    }
+    __lmk_chunk_dealloc(stream);
+}
+
 static void __lmk_uv_on_write(uv_write_t* req, int status) {
     lmk_UvRequest* request = (lmk_UvRequest*)req->data;
     ssize_t written = status < 0 || is_undefined(request->buffer) ? 0 : (ssize_t)request->buffer->length;
@@ -161,6 +197,9 @@ static void __lmk_uv_on_stream_read(uv_stream_t* stream, ssize_t nread, const uv
     if (is_not_undefined(request->buffer)) {
         request->buffer->length = nread > 0 ? (size_t)nread : 0;
         request->buffer->uv = *buf;
+    }
+    if (is_not_undefined(request->ttyStream)) {
+        stream->data = request->ttyStream;
     }
     __lmk_uv_request_finish(request, nread < 0 ? (int)nread : 0, nread > 0 ? nread : 0);
 }
@@ -469,6 +508,93 @@ int lmk_uv_tty_reset_mode(void) {
     return uv_tty_reset_mode();
 }
 
+uv_stream_t* lmk_tty_stream_uv(lmk_LandmarkTTYStream* stream) {
+    return is_undefined(stream) ? null : (uv_stream_t*)&stream->handle;
+}
+
+lmk_LandmarkTTYStream* lmk_tty_stream_acquire(lmk_Thread* thread, uv_file fd, int readable, uint8_t exclusiveAccess, int* outStatus) {
+    if (is_not_undefined(outStatus)) {
+        *outStatus = UV_EINVAL;
+    }
+    if (is_undefined(thread) || is_undefined(thread->eventLoop)) {
+        return null;
+    }
+
+    lmk_LandmarkTTYStream** slot = __lmk_uv_thread_tty_slot(thread, fd);
+    if (is_undefined(slot)) {
+        return null;
+    }
+
+    lmk_LandmarkTTYStream* existing = *slot;
+    if (is_not_undefined(existing) &&
+        atomic_load_explicit(&existing->open, memory_order_acquire) &&
+        !atomic_load_explicit(&existing->closing, memory_order_acquire)) {
+        if (exclusiveAccess && atomic_load_explicit(&existing->refCount, memory_order_acquire) > 0) {
+            if (is_not_undefined(outStatus)) {
+                *outStatus = UV_EBUSY;
+            }
+            return null;
+        }
+        atomic_fetch_add_explicit(&existing->refCount, 1, memory_order_acq_rel);
+        if (is_not_undefined(outStatus)) {
+            *outStatus = 0;
+        }
+        return existing;
+    }
+
+    lmk_LandmarkTTYStream* stream =
+        (lmk_LandmarkTTYStream*)__lmk_chunk_alloc(sizeof(lmk_LandmarkTTYStream));
+    memset(stream, 0, sizeof(lmk_LandmarkTTYStream));
+    stream->thread = thread;
+    stream->fd = fd;
+    stream->readable = readable;
+    stream->exclusiveAccess = exclusiveAccess;
+    atomic_init(&stream->refCount, 1);
+    atomic_init(&stream->open, false);
+    atomic_init(&stream->closing, false);
+
+    int status = uv_tty_init(thread->eventLoop, &stream->handle, fd, readable);
+    if (status < 0) {
+        __lmk_chunk_dealloc(stream);
+        if (is_not_undefined(outStatus)) {
+            *outStatus = status;
+        }
+        return null;
+    }
+
+    stream->handle.data = stream;
+    atomic_store_explicit(&stream->open, true, memory_order_release);
+    *slot = stream;
+    if (is_not_undefined(outStatus)) {
+        *outStatus = 0;
+    }
+    return stream;
+}
+
+void lmk_tty_stream_release(lmk_LandmarkTTYStream* stream) {
+    if (is_undefined(stream)) {
+        return;
+    }
+
+    size_t previous = atomic_fetch_sub_explicit(&stream->refCount, 1, memory_order_acq_rel);
+    if (previous > 1) {
+        return;
+    }
+
+    atomic_store_explicit(&stream->refCount, 0, memory_order_release);
+    uint8_t expected = false;
+    if (atomic_compare_exchange_strong_explicit(
+            &stream->closing,
+            &expected,
+            true,
+            memory_order_acq_rel,
+            memory_order_relaxed) &&
+        atomic_load_explicit(&stream->open, memory_order_acquire)) {
+        stream->handle.data = stream;
+        uv_close((uv_handle_t*)&stream->handle, __lmk_uv_on_tty_closed);
+    }
+}
+
 lmk_UvRequest* lmk_uv_stream_write(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, uv_stream_t* stream, lmk_IoBuffer* buffer) {
     lmk_UvRequest* request = __lmk_uv_request_new(lifetime, runtime, task, parentContext, lmk_UvRequestWrite);
     request->buffer = buffer;
@@ -738,12 +864,36 @@ void lmk_uv_freeaddrinfo(struct addrinfo* addressInfo) {
  */
 lmk_UvRequest* lmk_uv_stdin_read(lmk_Lifetime* lifetime, lmk_Runtime* runtime,
                                    lmk_Task* task, lmk_Context parentContext,
-                                   uv_tty_t* stdin_handle, lmk_IoBuffer* buffer) {
+                                   lmk_Thread* thread, lmk_IoBuffer* buffer) {
     /* At least one of runtime or task must be non-null so the request can
      * be re-enqueued when the read completes. */
     if (is_undefined(runtime) && is_undefined(task)) {
         return null;
     }
+
+    lmk_UvRequest* request = __lmk_uv_request_new(lifetime, runtime, task,
+                                                    parentContext,
+                                                    lmk_UvRequestStreamRead);
+    request->buffer = buffer;
+    lmk_Thread* owner = is_not_undefined(thread) ? thread
+                      : (is_not_undefined(runtime) ? runtime->owner
+                         : (is_not_undefined(task) && is_not_undefined(task->runtime) ? task->runtime->owner : null));
+    int acquireStatus = 0;
+    lmk_LandmarkTTYStream* stdinStream = lmk_tty_stream_acquire(owner, LMK_IO_STDIN, 1, true, &acquireStatus);
+    if (is_undefined(stdinStream)) {
+        if (acquireStatus == UV_EBUSY && is_not_undefined(task)) {
+            lmk_task_raise_error(task,
+                                 parentContext.localLifetime,
+                                 "ERR_STREAM_BUSY",
+                                 "Standard Input is already open on this thread",
+                                 "stdin is exclusive per thread; close the active stdin stream before opening another read.");
+        }
+        __lmk_uv_request_finish(request, acquireStatus < 0 ? acquireStatus : UV_EIO, 0);
+        return request;
+    }
+    request->ttyStream = stdinStream;
+    uv_tty_t* stdin_handle = &stdinStream->handle;
+
     /* Allocate a temporary UvHandleBase so the standard stream callbacks
      * can track pendingRead without requiring the handle to be permanently
      * registered as a lmk_UvHandleBase-owned handle. */
@@ -753,21 +903,17 @@ lmk_UvRequest* lmk_uv_stdin_read(lmk_Lifetime* lifetime, lmk_Runtime* runtime,
     memset(base, 0, sizeof(lmk_UvHandleBase));
     base->runtime = is_not_undefined(runtime) ? runtime
                     : (is_not_undefined(task) ? task->runtime : null);
+    base->thread   = owner;
     base->context  = parentContext;
     base->lifetime = lifetime;
     base->handle   = (uv_handle_t*)stdin_handle;
     atomic_init(&base->open, true);
     atomic_init(&base->closing, false);
-    __lmk_uv_pin_context(lifetime, parentContext,
-                          &base->staticLifetime,
-                          &base->localLifetime,
-                          &base->objectLifetime);
+    base->staticLifetime = null;
+    base->localLifetime = null;
+    base->objectLifetime = null;
 
     /* Build the request. */
-    lmk_UvRequest* request = __lmk_uv_request_new(lifetime, runtime, task,
-                                                    parentContext,
-                                                    lmk_UvRequestStreamRead);
-    request->buffer      = buffer;
     request->handleOwner = base;
     base->pendingRead    = request;
 
@@ -777,7 +923,7 @@ lmk_UvRequest* lmk_uv_stdin_read(lmk_Lifetime* lifetime, lmk_Runtime* runtime,
                                 __lmk_uv_on_stream_alloc,
                                 __lmk_uv_on_stream_read);
     if (status < 0) {
-        stdin_handle->data = null;
+        stdin_handle->data = stdinStream;
         __lmk_uv_request_finish(request, status, 0);
     }
     return request;

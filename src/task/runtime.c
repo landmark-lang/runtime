@@ -30,6 +30,18 @@ static uv_mutex_t $taskPoolLock;
 static atomic_uchar $taskPoolLockReady = false;
 static lmk_GlobalTaskQueue $globalQueue = {0};
 
+static void __lmk_runtime_handle_unhandled_error(lmk_Runtime* runtime, lmk_Task* task) {
+    if (is_undefined(runtime) || is_undefined(task) || is_undefined(task->exception)) {
+        return;
+    }
+
+    lmk_runtime_log_error(task->exception);
+    if (is_not_undefined(runtime->owner) && is_not_undefined(runtime->owner->eventLoop)) {
+        uv_stop(runtime->owner->eventLoop);
+        atomic_store_explicit(&runtime->owner->active, false, memory_order_release);
+    }
+}
+
 static void __lmk_task_pool_ensure_lock(void) {
     uint8_t expected = false;
     if (atomic_compare_exchange_strong_explicit(
@@ -349,12 +361,35 @@ static void __lmk_runtime_scheduler_tick(uv_idle_t* handle) {
 
         task->runtime = runtime;
         task->state = lmk_TaskRunning;
+        runtime->schedulerState.currentTask = task;
         runtime->schedulerState.budgetUsed += 1;
 
         if (likely(is_not_undefined(task->callback))) {
             task->callback(task, task->data);
         } else {
             lmk_task_complete(task);
+        }
+
+        if (atomic_load_explicit(&task->exceptionFlag, memory_order_acquire)) {
+            if (is_not_undefined(task->catchHandler)) {
+                task->catchHandler(task, task->exception, task->catchUserData);
+                atomic_store_explicit(&task->exceptionFlag, false, memory_order_release);
+                task->exception = null;
+                if (task->state != lmk_TaskBlocked) {
+                    lmk_task_complete(task);
+                }
+            } else {
+                __lmk_runtime_handle_unhandled_error(runtime, task);
+                lmk_task_release(task);
+                uv_idle_stop(&runtime->scheduler);
+                atomic_store_explicit(&runtime->schedulerState.schedulerActive, false, memory_order_release);
+                return;
+            }
+        }
+        runtime->schedulerState.currentTask = null;
+        if (task->releasePending) {
+            task->releasePending = false;
+            lmk_task_release(task);
         }
     }
 
@@ -455,6 +490,7 @@ lmk_Task* lmk_task_alloc(void) {
 
     memset(task, 0, sizeof(lmk_Task));
     task->state = lmk_TaskCompleted;
+    atomic_init(&task->exceptionFlag, false);
     return task;
 }
 
@@ -477,6 +513,7 @@ void lmk_runtime_init(lmk_Runtime* runtime, uv_loop_t* loop, size_t budget) {
     runtime->schedulerState.budget = budget == 0 ? 256 : budget;
     atomic_init(&runtime->schedulerState.schedulerActive, false);
     atomic_init(&runtime->schedulerState.localSize, 0);
+    runtime->schedulerState.currentTask = null;
     uv_mutex_init(&runtime->schedulerState.localLock);
     uv_mutex_init(&runtime->completionState.completedLock);
 
@@ -541,10 +578,48 @@ void lmk_task_complete(lmk_Task* task) {
         return;
     }
 
+    if (is_not_undefined(task->runtime) &&
+        task->runtime->schedulerState.currentTask == task) {
+        task->state = lmk_TaskCompleted;
+        atomic_store_explicit(&task->exceptionFlag, false, memory_order_release);
+        task->exception = null;
+        task->catchHandler = null;
+        task->catchUserData = null;
+        lmk_lifetime_unpin(task->localLifetime);
+        lmk_lifetime_unpin(task->objectLifetime);
+        task->localLifetime = null;
+        task->objectLifetime = null;
+        task->releasePending = true;
+        return;
+    }
+
     task->state = lmk_TaskCompleted;
+    atomic_store_explicit(&task->exceptionFlag, false, memory_order_release);
+    task->exception = null;
+    task->catchHandler = null;
+    task->catchUserData = null;
     lmk_lifetime_unpin(task->localLifetime);
     lmk_lifetime_unpin(task->objectLifetime);
     lmk_task_release(task);
+}
+
+void lmk_task_set_catch(lmk_Task* task, lmk_TaskCatchCallback handler, void* userData) {
+    if (is_undefined(task)) {
+        return;
+    }
+    task->catchHandler = handler;
+    task->catchUserData = userData;
+}
+
+void lmk_task_raise_error(lmk_Task* task, lmk_Lifetime* lifetime, const char* code, const char* reason, const char* message) {
+    if (is_undefined(task)) {
+        return;
+    }
+
+    lmk_Lifetime* target = is_not_undefined(lifetime) ? lifetime
+                          : (is_not_undefined(task->localLifetime) ? task->localLifetime : __static);
+    task->exception = lmk_runtime_error_new(target, code, reason, message);
+    atomic_store_explicit(&task->exceptionFlag, true, memory_order_release);
 }
 
 int lmk_runtime_offload(lmk_Runtime* runtime, lmk_Task* task, lmk_OffloadWork worker, lmk_OffloadComplete complete, void* payload) {

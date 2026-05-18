@@ -220,6 +220,18 @@ if (!lmk_lifetime_validate_ptr(suspectPtr, ctx.localLifetime, ctx.objectLifetime
 
 The check is cheap (O(log N) per lifetime level, typically 1–3 levels deep) and can be inserted at every inter-lifetime boundary crossing in generated code.
 
+### Structured Runtime Errors
+
+Runtime faults are now represented as `lmk_LandmarkError` instead of immediate process-killing panics:
+
+- `code` — machine-friendly error id (for example `ERR_STREAM_BUSY`)
+- `reason` — short human summary
+- `message` — detailed debugging message
+
+Each field is an `lmk_String` fat-pointer (`length` + `data`).  
+When a task faults, the runtime sets the task exception flag and stores the structured error on the task; if a catch handler is attached (`lmk_task_set_catch`) it receives the error.  
+If no catch handler exists, the runtime logs the structured error and stops the owning thread loop cleanly.
+
 ---
 
 ## Core Runtime APIs
@@ -302,11 +314,11 @@ against `lmk_rt`.
 
 | Function | Description |
 |---|---|
-| `lmk_console_print(thread, text, len)` | Fire-and-forget write to stdout; data is copied, safe immediately. |
+| `lmk_console_print(thread, text, len)` | Fire-and-forget write to stdout; stream is lazy-opened and closed after the write completes. |
 | `lmk_console_println(thread, text, len)` | Same as `print` with a trailing newline. |
-| `lmk_console_eprint(thread, text, len)` | Fire-and-forget write to stderr. |
-| `lmk_console_write_async(lifetime, thread, ctx, buf, use_stderr)` | Async write; returns `lmk_UvRequest*` for `lmk_uv_request_completer`. |
-| `lmk_console_read_async(lifetime, thread, ctx, task, buf)` | Async single-shot stdin read; resumes `task` on completion. |
+| `lmk_console_eprint(thread, text, len)` | Fire-and-forget write to stderr; stream is lazy-opened and closed after completion. |
+| `lmk_console_write_async(lifetime, thread, ctx, buf, use_stderr)` | Async write with ref-counted lazy stdout/stderr reuse and close-on-zero semantics. |
+| `lmk_console_read_async(lifetime, thread, ctx, task, buf)` | Async single-shot stdin read with exclusive access; busy collisions raise `ERR_STREAM_BUSY` and stdin is closed on completion. |
 
 **Fire-and-forget snippet** (from `examples/console_streaming/`):
 ```c

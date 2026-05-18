@@ -57,6 +57,8 @@ struct __lmk_Runtime;
 struct __lmk_Completer;
 struct __lmk_FrameCapture;
 struct __lmk_String;
+struct __lmk_LandmarkError;
+struct __lmk_LandmarkTTYStream;
 struct __lmk_Environment;
 struct __lmk_IoBuffer;
 struct __lmk_UvRequest;
@@ -169,6 +171,7 @@ typedef void (*lmk_ThreadEntryPoint)(void* env);
  * The callback associated with a task when it is at a given status. This is called every now and then,
  */
 typedef void (*lmk_TaskCallback)(struct __lmk_Task* task, void* data);
+typedef void (*lmk_TaskCatchCallback)(struct __lmk_Task* task, struct __lmk_LandmarkError* error, void* userData);
 typedef void* (*lmk_ExecutionFrame)(void* receiver, struct __lmk_Context parent, va_list args);
 typedef void* (*lmk_ExecutionFrameUnified)(void* optional_receiver, struct __lmk_Context parent_context, ...);
 typedef void* (*lmk_OffloadWork)(void* payload);
@@ -200,6 +203,12 @@ typedef struct __lmk_String {
      */
     uint8_t* data;
 } lmk_String;
+
+typedef struct __lmk_LandmarkError {
+    lmk_String code;
+    lmk_String reason;
+    lmk_String message;
+} lmk_LandmarkError;
 
 /**
  * @since 0.0.2
@@ -582,17 +591,17 @@ typedef struct __lmk_Thread {
     /**
      * This thread's handle to its standard input stream.
      */
-    uv_tty_t* stdIn;
+    struct __lmk_LandmarkTTYStream* stdIn;
 
     /**
      * This thread's handle to its standard output stream.
      */
-    uv_tty_t* stdOut;
+    struct __lmk_LandmarkTTYStream* stdOut;
 
     /**
      * This thread's handle to its standard error stream.
      */
-    uv_tty_t* stdErr;
+    struct __lmk_LandmarkTTYStream* stdErr;
 
     /**
      * The error this thread has come across.
@@ -644,6 +653,11 @@ typedef struct LMK_CACHE_ALIGNED __lmk_Task {
      * Runtime instance that owns this task.
      */
     struct __lmk_Runtime* runtime;
+    uint8_t releasePending;
+    atomic_uchar exceptionFlag;
+    lmk_LandmarkError* exception;
+    lmk_TaskCatchCallback catchHandler;
+    void* catchUserData;
 } lmk_Task;
 
 typedef struct __lmk_FrameCapture {
@@ -678,6 +692,7 @@ typedef struct LMK_CACHE_ALIGNED __lmk_RuntimeSchedulerState {
     atomic_size_t localSize;
     lmk_Task* localHead;
     lmk_Task* localTail;
+    lmk_Task* currentTask;
 } lmk_RuntimeSchedulerState;
 
 typedef struct LMK_CACHE_ALIGNED __lmk_RuntimeCompletionState {
@@ -702,6 +717,17 @@ typedef struct __lmk_IoBuffer {
     uv_buf_t uv;
 } lmk_IoBuffer;
 
+typedef struct __lmk_LandmarkTTYStream {
+    uv_tty_t handle;
+    lmk_Thread* thread;
+    uv_file fd;
+    int readable;
+    atomic_size_t refCount;
+    atomic_uchar open;
+    atomic_uchar closing;
+    uint8_t exclusiveAccess;
+} lmk_LandmarkTTYStream;
+
 typedef struct __lmk_UvRequest {
     lmk_UvRequestKind kind;
     struct __lmk_Runtime* runtime;
@@ -717,6 +743,7 @@ typedef struct __lmk_UvRequest {
     void* pointerResult;
     void* userData;
     lmk_IoBuffer* buffer;
+    lmk_LandmarkTTYStream* ttyStream;
     struct __lmk_UvHandleBase* handleOwner;
     struct sockaddr_storage address;
     uv_stat_t previousStat;
@@ -1057,6 +1084,8 @@ void lmk_task_pool_deinit(void);
 lmk_Task* lmk_task_alloc(void);
 void lmk_task_release(lmk_Task* task);
 size_t lmk_runtime_task_load(lmk_Runtime* runtime);
+void lmk_task_set_catch(lmk_Task* task, lmk_TaskCatchCallback handler, void* userData);
+void lmk_task_raise_error(lmk_Task* task, lmk_Lifetime* lifetime, const char* code, const char* reason, const char* message);
 
 // Sync-to-async offloading.
 int lmk_runtime_offload(lmk_Runtime* runtime, lmk_Task* task, lmk_OffloadWork worker, lmk_OffloadComplete complete, void* payload);
@@ -1076,6 +1105,8 @@ void* lmk_execution_frame_callv(lmk_ExecutionFrame frame, void* receiver, lmk_Co
 
 // For retrieving the type of a variable at runtime.
 void lmk_runtime_panic(lmk_Thread* isolate, lmk_String* string);
+lmk_LandmarkError* lmk_runtime_error_new(lmk_Lifetime* lifetime, const char* code, const char* reason, const char* message);
+void lmk_runtime_log_error(const lmk_LandmarkError* error);
 
 // For console I/O streaming.
 void lmk_io_printStdout(lmk_Thread* isolate, lmk_String* str);
@@ -1145,7 +1176,10 @@ lmk_UvRequest* lmk_uv_getaddrinfo(lmk_Lifetime* lifetime, lmk_Runtime* runtime, 
 lmk_UvRequest* lmk_uv_getnameinfo(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, uv_loop_t* loop, const struct sockaddr* address, int flags);
 void lmk_uv_freeaddrinfo(struct addrinfo* addressInfo);
 
-lmk_UvRequest* lmk_uv_stdin_read(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, uv_tty_t* stdin_handle, lmk_IoBuffer* buffer);
+lmk_UvRequest* lmk_uv_stdin_read(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, lmk_Thread* thread, lmk_IoBuffer* buffer);
+lmk_LandmarkTTYStream* lmk_tty_stream_acquire(lmk_Thread* thread, uv_file fd, int readable, uint8_t exclusiveAccess, int* outStatus);
+void lmk_tty_stream_release(lmk_LandmarkTTYStream* stream);
+uv_stream_t* lmk_tty_stream_uv(lmk_LandmarkTTYStream* stream);
 
 int lmk_uv_handle_close(lmk_UvHandleBase* handle);
 

@@ -68,11 +68,22 @@ lmk_UvRequest* lmk_console_write_async(lmk_Lifetime* lifetime,
      *
      * Here we hand off that responsibility to the Landmark lifetime system.
      */
-    uv_stream_t* stream = use_stderr
-                          ? (uv_stream_t*)thread->stdErr
-                          : (uv_stream_t*)thread->stdOut;
-    return lmk_uv_stream_write(lifetime, thread->runtime, null, ctx,
-                                stream, buffer);
+    int status = 0;
+    uv_file fd = use_stderr ? LMK_IO_STDERR : LMK_IO_STDOUT;
+    lmk_LandmarkTTYStream* ttyStream =
+        lmk_tty_stream_acquire(thread, fd, 0, false, &status);
+    if (is_undefined(ttyStream)) {
+        return null;
+    }
+
+    lmk_UvRequest* request = lmk_uv_stream_write(lifetime, thread->runtime, null, ctx,
+                                                 lmk_tty_stream_uv(ttyStream), buffer);
+    if (is_undefined(request)) {
+        lmk_tty_stream_release(ttyStream);
+        return null;
+    }
+    request->ttyStream = ttyStream;
+    return request;
 }
 
 /* -------------------------------------------------------------------------
@@ -99,5 +110,5 @@ lmk_UvRequest* lmk_console_read_async(lmk_Lifetime* lifetime,
      * lmk_UvRequest* interface compatible with lmk_uv_request_completer.
      */
     return lmk_uv_stdin_read(lifetime, thread->runtime, task, ctx,
-                               thread->stdIn, buffer);
+                               thread, buffer);
 }
