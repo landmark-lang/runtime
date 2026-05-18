@@ -353,7 +353,7 @@ typedef struct __lmk_Arena {
  * The user-data region immediately follows this header in memory; use lmk_chunk_data(chunk) to obtain its address rather than storing a
  * redundant pointer inside the header itself.
  */
-typedef struct __lmk_Chunk {
+typedef struct __attribute__((aligned(__alignof__(max_align_t)))) __lmk_Chunk {
     /**
      * First magic byte. This is the first of the bytes used to validate if a given chunk of memory is actually allocated by the Landmark
      * runtime. I mean, if it isn't, we do not want anybody to be able to free it, right?
@@ -405,6 +405,8 @@ typedef struct __lmk_Chunk {
 
 _Static_assert(offsetof(lmk_Chunk, lifetime) % _Alignof(void*) == 0,
                "lmk_Chunk lifetime field must remain pointer-aligned.");
+_Static_assert(_Alignof(lmk_Chunk) >= _Alignof(max_align_t),
+               "lmk_Chunk alignment must satisfy the runtime allocation contract.");
 _Static_assert(sizeof(lmk_Chunk) % _Alignof(max_align_t) == 0,
                "lmk_Chunk header size must preserve user-data alignment.");
 
