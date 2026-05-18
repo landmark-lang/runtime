@@ -3,6 +3,7 @@
 
 /* Forward declaration for the range-ledger helper defined in lifetime.c */
 void __lmk_lifetime_ledger_insert(lmk_Lifetime* lifetime, uintptr_t start, uintptr_t end);
+void __lmk_lifetime_ledger_remove(lmk_Lifetime* lifetime, uintptr_t start, uintptr_t end);
 
 void* lmk_chunk_alloc(lmk_Lifetime* lifetime, size_t size, int type) {
     if (is_undefined(lifetime) || !atomic_load_explicit(&lifetime->alive, memory_order_acquire)) {
@@ -57,6 +58,10 @@ void lmk_chunk_dealloc(lmk_Lifetime* lifetime, void* mem) {
     if (chunk->lifetime != lifetime) {
         lmk_runtime_panic(lifetime->thread, __lmk_string_new("Unable to remove a reference from a lifetime which does not own it.", 67, false));
     }
+
+    __lmk_lifetime_ledger_remove(lifetime,
+                                 (uintptr_t)lmk_chunk_data(chunk),
+                                 (uintptr_t)lmk_chunk_data(chunk) + chunk->$size);
 
     //? While this is fine.
     lifetime->size -= chunk->$size;

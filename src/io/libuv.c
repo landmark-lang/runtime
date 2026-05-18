@@ -13,6 +13,56 @@ static char* __lmk_uv_copy_text(lmk_Lifetime* lifetime, const char* text) {
     return copy;
 }
 
+static size_t __lmk_uv_buffer_clamp_length(const lmk_IoBuffer* buffer, ssize_t requested) {
+    if (is_undefined(buffer) || requested <= 0) {
+        return 0;
+    }
+
+    size_t length = (size_t)requested;
+    return length < buffer->capacity ? length : buffer->capacity;
+}
+
+static void __lmk_uv_buffer_prepare_read(lmk_IoBuffer* buffer, size_t suggestedSize) {
+    if (is_undefined(buffer)) {
+        return;
+    }
+
+    size_t length = buffer->capacity;
+    if (suggestedSize < length) {
+        length = suggestedSize;
+    }
+
+    buffer->length = 0;
+    buffer->uv = uv_buf_init(buffer->data, (unsigned int)length);
+}
+
+static void __lmk_uv_buffer_prepare_write(lmk_IoBuffer* buffer) {
+    if (is_undefined(buffer)) {
+        return;
+    }
+
+    size_t length = buffer->length < buffer->capacity ? buffer->length : buffer->capacity;
+    buffer->length = length;
+    buffer->uv = uv_buf_init(buffer->data, (unsigned int)length);
+}
+
+static void __lmk_uv_buffer_commit_read(lmk_IoBuffer* buffer, const uv_buf_t* source, ssize_t nread) {
+    if (is_undefined(buffer)) {
+        return;
+    }
+
+    size_t length = __lmk_uv_buffer_clamp_length(buffer, nread);
+    if (length > 0 &&
+        is_not_undefined(source) &&
+        is_not_undefined(source->base) &&
+        source->base != buffer->data) {
+        memcpy(buffer->data, source->base, length);
+    }
+
+    buffer->length = length;
+    buffer->uv = uv_buf_init(buffer->data, (unsigned int)length);
+}
+
 static void __lmk_uv_pin_context(lmk_Lifetime* lifetime, lmk_Context parentContext, lmk_Lifetime** staticLifetime, lmk_Lifetime** localLifetime, lmk_Lifetime** objectLifetime) {
     *staticLifetime = parentContext.staticLifetime;
     *localLifetime = parentContext.localLifetime;
@@ -178,12 +228,8 @@ static void __lmk_uv_on_stream_alloc(uv_handle_t* handle, size_t suggested_size,
     }
 
     lmk_IoBuffer* buffer = base->pendingRead->buffer;
-    size_t length = buffer->capacity;
-    if (suggested_size < length) {
-        length = suggested_size;
-    }
-    buffer->length = 0;
-    *buf = uv_buf_init(buffer->data, (unsigned int)length);
+    __lmk_uv_buffer_prepare_read(buffer, suggested_size);
+    *buf = buffer->uv;
 }
 
 static void __lmk_uv_on_stream_read(uv_stream_t* stream, ssize_t nread, const uv_buf_t* buf) {
@@ -195,8 +241,7 @@ static void __lmk_uv_on_stream_read(uv_stream_t* stream, ssize_t nread, const uv
     lmk_UvRequest* request = base->pendingRead;
     uv_read_stop(stream);
     if (is_not_undefined(request->buffer)) {
-        request->buffer->length = nread > 0 ? (size_t)nread : 0;
-        request->buffer->uv = *buf;
+        __lmk_uv_buffer_commit_read(request->buffer, buf, nread);
     }
     if (is_not_undefined(request->ttyStream)) {
         stream->data = request->ttyStream;
@@ -236,8 +281,7 @@ static void __lmk_uv_on_udp_recv(uv_udp_t* handle, ssize_t nread, const uv_buf_t
         memcpy(&request->address, address, __lmk_uv_sockaddr_size(address));
     }
     if (is_not_undefined(request->buffer)) {
-        request->buffer->length = nread > 0 ? (size_t)nread : 0;
-        request->buffer->uv = *buf;
+        __lmk_uv_buffer_commit_read(request->buffer, buf, nread);
     }
     __lmk_uv_request_finish(request, nread < 0 ? (int)nread : 0, nread > 0 ? nread : 0);
 }
@@ -247,6 +291,11 @@ static void __lmk_uv_on_fs(uv_fs_t* req) {
     if (req->fs_type == UV_FS_STAT || req->fs_type == UV_FS_LSTAT || req->fs_type == UV_FS_FSTAT) {
         request->currentStat = req->statbuf;
         request->pointerResult = &request->currentStat;
+    }
+    if (req->fs_type == UV_FS_READ && is_not_undefined(request->buffer)) {
+        __lmk_uv_buffer_commit_read(request->buffer, &request->buffer->uv, req->result);
+    } else if (req->fs_type == UV_FS_WRITE && is_not_undefined(request->buffer)) {
+        __lmk_uv_buffer_prepare_write(request->buffer);
     }
     __lmk_uv_request_finish(request, req->result < 0 ? (int)req->result : 0, req->result < 0 ? 0 : req->result);
     uv_fs_req_cleanup(req);
@@ -432,6 +481,7 @@ int lmk_uv_udp_connect(lmk_UvUdp* udp, const struct sockaddr* address) {
 lmk_UvRequest* lmk_uv_udp_send(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, lmk_UvUdp* udp, lmk_IoBuffer* buffer, const struct sockaddr* address) {
     lmk_UvRequest* request = __lmk_uv_request_new(lifetime, runtime, task, parentContext, lmk_UvRequestUdpSend);
     request->buffer = buffer;
+    __lmk_uv_buffer_prepare_write(buffer);
     request->req.udpSend.data = request;
     int status = uv_udp_send(&request->req.udpSend, &udp->handle, &buffer->uv, 1, address, __lmk_uv_on_udp_send);
     if (status < 0) {
@@ -598,6 +648,7 @@ void lmk_tty_stream_release(lmk_LandmarkTTYStream* stream) {
 lmk_UvRequest* lmk_uv_stream_write(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, uv_stream_t* stream, lmk_IoBuffer* buffer) {
     lmk_UvRequest* request = __lmk_uv_request_new(lifetime, runtime, task, parentContext, lmk_UvRequestWrite);
     request->buffer = buffer;
+    __lmk_uv_buffer_prepare_write(buffer);
     request->req.write.data = request;
     int status = uv_write(&request->req.write, stream, &buffer->uv, 1, __lmk_uv_on_write);
     if (status < 0) {
@@ -642,6 +693,7 @@ lmk_UvRequest* lmk_uv_fs_open(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_
 lmk_UvRequest* lmk_uv_fs_read(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, uv_loop_t* loop, uv_file file, lmk_IoBuffer* buffer, int64_t offset) {
     lmk_UvRequest* request = __lmk_uv_request_new(lifetime, runtime, task, parentContext, lmk_UvRequestFs);
     request->buffer = buffer;
+    __lmk_uv_buffer_prepare_read(buffer, buffer->capacity);
     request->req.fs.data = request;
     int status = uv_fs_read(loop, &request->req.fs, file, &buffer->uv, 1, offset, __lmk_uv_on_fs);
     if (status < 0) {
@@ -653,6 +705,7 @@ lmk_UvRequest* lmk_uv_fs_read(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_
 lmk_UvRequest* lmk_uv_fs_write(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, uv_loop_t* loop, uv_file file, lmk_IoBuffer* buffer, int64_t offset) {
     lmk_UvRequest* request = __lmk_uv_request_new(lifetime, runtime, task, parentContext, lmk_UvRequestFs);
     request->buffer = buffer;
+    __lmk_uv_buffer_prepare_write(buffer);
     request->req.fs.data = request;
     int status = uv_fs_write(loop, &request->req.fs, file, &buffer->uv, 1, offset, __lmk_uv_on_fs);
     if (status < 0) {

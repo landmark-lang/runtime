@@ -4,6 +4,11 @@
 #include <strings.h>
 
 static size_t arenaSize = 0;
+static lmk_Lifetime** lifetimeRegistry = null;
+static size_t lifetimeRegistryCount = 0;
+static size_t lifetimeRegistryCapacity = 0;
+static atomic_uchar lifetimeRegistryReady = false;
+static uv_mutex_t lifetimeRegistryLock;
 
 static size_t getArenaSize() {
     size_t length = 512;
@@ -27,6 +32,128 @@ static size_t getArenaSize() {
     //? We just move on.
     lmk_libc_free(buffer);
     return value;
+}
+
+static void __lmk_lifetime_registry_ensure(void) {
+    uint8_t expected = false;
+    if (atomic_compare_exchange_strong_explicit(
+            &lifetimeRegistryReady,
+            &expected,
+            true,
+            memory_order_acq_rel,
+            memory_order_relaxed)) {
+        uv_mutex_init(&lifetimeRegistryLock);
+    }
+}
+
+static void __lmk_lifetime_registry_register(lmk_Lifetime* lifetime) {
+    if (is_undefined(lifetime)) {
+        return;
+    }
+
+    __lmk_lifetime_registry_ensure();
+    uv_mutex_lock(&lifetimeRegistryLock);
+
+    if (lifetimeRegistryCount >= lifetimeRegistryCapacity) {
+        size_t newCapacity = lifetimeRegistryCapacity == 0 ? 32 : lifetimeRegistryCapacity * 2;
+        lmk_Lifetime** resized =
+            (lmk_Lifetime**)realloc(lifetimeRegistry, newCapacity * sizeof(lmk_Lifetime*));
+        if (is_undefined(resized)) {
+            uv_mutex_unlock(&lifetimeRegistryLock);
+            lmk_runtime_panic(lifetime->thread,
+                              __lmk_string_new("Unable to grow the lifetime validation ledger registry.", 59, false));
+            return;
+        }
+        lifetimeRegistry = resized;
+        lifetimeRegistryCapacity = newCapacity;
+    }
+
+    lifetimeRegistry[lifetimeRegistryCount++] = lifetime;
+    uv_mutex_unlock(&lifetimeRegistryLock);
+}
+
+static void __lmk_lifetime_registry_unregister(lmk_Lifetime* lifetime) {
+    if (is_undefined(lifetime) ||
+        !atomic_load_explicit(&lifetimeRegistryReady, memory_order_acquire)) {
+        return;
+    }
+
+    uv_mutex_lock(&lifetimeRegistryLock);
+    for (size_t i = 0; i < lifetimeRegistryCount; i++) {
+        if (lifetimeRegistry[i] == lifetime) {
+            lifetimeRegistry[i] = lifetimeRegistry[lifetimeRegistryCount - 1];
+            lifetimeRegistry[lifetimeRegistryCount - 1] = null;
+            lifetimeRegistryCount--;
+            break;
+        }
+    }
+    uv_mutex_unlock(&lifetimeRegistryLock);
+}
+
+static int __lmk_lifetime_ledger_find_index(lmk_Lifetime* lifetime,
+                                            uintptr_t address,
+                                            uint8_t allowSubChunk,
+                                            uintptr_t* outStart,
+                                            uintptr_t* outEnd) {
+    if (is_undefined(lifetime) ||
+        lifetime->rangeCount == 0 ||
+        is_undefined(lifetime->rangeStarts) ||
+        is_undefined(lifetime->rangeEnds)) {
+        return -1;
+    }
+
+    size_t lo = 0;
+    size_t hi = lifetime->rangeCount;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (lifetime->rangeStarts[mid] <= address) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+
+    if (lo == 0) {
+        return -1;
+    }
+
+    size_t index = lo - 1;
+    uintptr_t start = lifetime->rangeStarts[index];
+    uintptr_t end = lifetime->rangeEnds[index];
+    if (start != address && (!allowSubChunk || address >= end)) {
+        return -1;
+    }
+
+    if (is_not_undefined(outStart)) {
+        *outStart = start;
+    }
+    if (is_not_undefined(outEnd)) {
+        *outEnd = end;
+    }
+    return (int)index;
+}
+
+void __lmk_lifetime_ledger_remove(lmk_Lifetime* lifetime, uintptr_t start, uintptr_t end) {
+    int index = __lmk_lifetime_ledger_find_index(lifetime, start, false, null, null);
+    if (index < 0) {
+        return;
+    }
+
+    if (lifetime->rangeEnds[index] != end) {
+        return;
+    }
+
+    size_t tailCount = lifetime->rangeCount - (size_t)index - 1;
+    if (tailCount > 0) {
+        memmove(&lifetime->rangeStarts[index],
+                &lifetime->rangeStarts[index + 1],
+                tailCount * sizeof(uintptr_t));
+        memmove(&lifetime->rangeEnds[index],
+                &lifetime->rangeEnds[index + 1],
+                tailCount * sizeof(uintptr_t));
+    }
+
+    lifetime->rangeCount--;
 }
 
 lmk_Lifetime* lmk_lifetime_new(lmk_Thread* thread) {
@@ -62,6 +189,8 @@ lmk_Lifetime* lmk_lifetime_newClass(lmk_Thread* thread, lmk_LifetimeClass klass,
     lifetime->rangeEnds = null;
     lifetime->rangeCount = 0;
     lifetime->rangeCapacity = 0;
+
+    __lmk_lifetime_registry_register(lifetime);
 
     // Return this one.
     return lifetime;
@@ -138,6 +267,7 @@ void lmk_lifetime_dealloc(lmk_Lifetime* lifetime) {
     }
 
     atomic_store_explicit(&lifetime->alive, false, memory_order_release);
+    __lmk_lifetime_registry_unregister(lifetime);
 
     //? If this was not configured to use arena allocation.
     if (is_undefined(lifetime->arena)) {
@@ -211,6 +341,8 @@ void lmk_lifetime_append(lmk_Lifetime* lifetime, void* address) {
 
     //? Just do this.
     chunk->lifetime = lifetime;
+    chunk->next = null;
+    chunk->previous = null;
 
     //? If this is the first item in the list.
     if (is_undefined(lifetime->head)) {
@@ -228,6 +360,9 @@ void lmk_lifetime_append(lmk_Lifetime* lifetime, void* address) {
     // Do the general things.
     lifetime->size += chunk->$size;
     lifetime->length += 1;
+    __lmk_lifetime_ledger_insert(lifetime,
+                                 (uintptr_t)lmk_chunk_data(chunk),
+                                 (uintptr_t)lmk_chunk_data(chunk) + chunk->$size);
 }
 
 void lmk_lifetime_remove(lmk_Lifetime* lifetime, void* address) {
@@ -248,6 +383,10 @@ void lmk_lifetime_remove(lmk_Lifetime* lifetime, void* address) {
     if (chunk->lifetime != lifetime) {
         lmk_runtime_panic(lifetime->thread, __lmk_string_new("Unable to remove a reference from a lifetime which does not own it.", 67, false));
     }
+
+    __lmk_lifetime_ledger_remove(lifetime,
+                                 (uintptr_t)lmk_chunk_data(chunk),
+                                 (uintptr_t)lmk_chunk_data(chunk) + chunk->$size);
 
     //? While this is fine.
     lifetime->size -= chunk->$size;
@@ -285,6 +424,10 @@ void lmk_lifetime_move(lmk_Lifetime* destination, void* address) {
     lmk_Chunk* chunk = lmk_alloc_getChunk(address);
     lmk_Lifetime* lifetime = chunk->lifetime;
 
+    __lmk_lifetime_ledger_remove(lifetime,
+                                 (uintptr_t)lmk_chunk_data(chunk),
+                                 (uintptr_t)lmk_chunk_data(chunk) + chunk->$size);
+
     // Deallocate this one.
     lifetime->size -= chunk->$size;
     lifetime->length -= 1;
@@ -301,6 +444,9 @@ void lmk_lifetime_move(lmk_Lifetime* destination, void* address) {
     } else {
         lifetime->tail = chunk->previous;
     }
+
+    chunk->next = null;
+    chunk->previous = null;
 
     //? Now, append it to destination...
     if (is_undefined(destination->head)) {
@@ -319,6 +465,9 @@ void lmk_lifetime_move(lmk_Lifetime* destination, void* address) {
     destination->size += chunk->$size;
     destination->length += 1;
     chunk->lifetime = destination;
+    __lmk_lifetime_ledger_insert(destination,
+                                 (uintptr_t)lmk_chunk_data(chunk),
+                                 (uintptr_t)lmk_chunk_data(chunk) + chunk->$size);
 }
 
 lmk_Chunk* lmk_mem_alloc(size_t size, int type) {
@@ -368,21 +517,23 @@ void __lmk_lifetime_ledger_insert(lmk_Lifetime* lifetime, uintptr_t start, uintp
     // Grow the ledger if needed (doubling strategy, initial capacity 16).
     if (lifetime->rangeCount >= lifetime->rangeCapacity) {
         size_t newCap = lifetime->rangeCapacity == 0 ? 16 : lifetime->rangeCapacity * 2;
-        // Use temporary pointers so that a partial realloc failure never leaves the struct
-        // with one valid pointer and one dangling pointer.
-        uintptr_t* newStarts = (uintptr_t*)realloc(lifetime->rangeStarts, newCap * sizeof(uintptr_t));
-        if (is_undefined(newStarts)) {
-            // Cannot grow — skip recording; magic-byte validation is the fallback.
+        uintptr_t* newStarts = (uintptr_t*)malloc(newCap * sizeof(uintptr_t));
+        uintptr_t* newEnds = (uintptr_t*)malloc(newCap * sizeof(uintptr_t));
+        if (is_undefined(newStarts) || is_undefined(newEnds)) {
+            if (is_not_undefined(newStarts)) {
+                free(newStarts);
+            }
+            if (is_not_undefined(newEnds)) {
+                free(newEnds);
+            }
             return;
         }
-        uintptr_t* newEnds = (uintptr_t*)realloc(lifetime->rangeEnds, newCap * sizeof(uintptr_t));
-        if (is_undefined(newEnds)) {
-            // newStarts was successfully reallocated; keep the existing lifetime->rangeStarts
-            // value valid by restoring it from newStarts (realloc may have moved the block).
-            lifetime->rangeStarts = newStarts;
-            // rangeEnds could not grow — skip recording to avoid a mismatched pair.
-            return;
+        if (lifetime->rangeCount > 0) {
+            memcpy(newStarts, lifetime->rangeStarts, lifetime->rangeCount * sizeof(uintptr_t));
+            memcpy(newEnds, lifetime->rangeEnds, lifetime->rangeCount * sizeof(uintptr_t));
         }
+        free(lifetime->rangeStarts);
+        free(lifetime->rangeEnds);
         lifetime->rangeStarts   = newStarts;
         lifetime->rangeEnds     = newEnds;
         lifetime->rangeCapacity = newCap;
@@ -419,39 +570,50 @@ uint8_t lmk_lifetime_contains(lmk_Lifetime* lifetime, const void* ptr, uint8_t a
         return false;
     }
 
-    uintptr_t addr = (uintptr_t)ptr;
-    size_t count = lifetime->rangeCount;
-    uintptr_t* starts = lifetime->rangeStarts;
-    uintptr_t* ends   = lifetime->rangeEnds;
+    return __lmk_lifetime_ledger_find_index(lifetime, (uintptr_t)ptr, allowSubChunk, null, null) >= 0;
+}
 
-    if (count == 0 || is_undefined(starts)) {
-        return false;
+lmk_Chunk* lmk_lifetime_resolve_chunk(lmk_Lifetime* lifetime, const void* ptr, uint8_t allowSubChunk) {
+    uintptr_t start = 0;
+    if (__lmk_lifetime_ledger_find_index(lifetime, (uintptr_t)ptr, allowSubChunk, &start, null) < 0) {
+        return null;
     }
 
-    // Binary search for the last entry whose start <= addr.
-    size_t lo = 0, hi = count;
-    while (lo < hi) {
-        size_t mid = lo + (hi - lo) / 2;
-        if (starts[mid] <= addr) {
-            lo = mid + 1;
-        } else {
-            hi = mid;
+    lmk_Chunk* chunk = (lmk_Chunk*)(start - sizeof(lmk_Chunk));
+    return lmk_mem_validate(chunk) ? chunk : null;
+}
+
+lmk_Chunk* lmk_alloc_resolve_chunk(const void* address) {
+    if (is_undefined(address)) {
+        return null;
+    }
+
+    lmk_Chunk* exact = (lmk_Chunk*)((uint8_t*)address - sizeof(lmk_Chunk));
+    if (lmk_mem_validate(exact)) {
+        return exact;
+    }
+
+    if (!atomic_load_explicit(&lifetimeRegistryReady, memory_order_acquire)) {
+        return null;
+    }
+
+    uv_mutex_lock(&lifetimeRegistryLock);
+    for (size_t i = 0; i < lifetimeRegistryCount; i++) {
+        lmk_Lifetime* lifetime = lifetimeRegistry[i];
+        if (is_undefined(lifetime) ||
+            !atomic_load_explicit(&lifetime->alive, memory_order_acquire)) {
+            continue;
+        }
+
+        lmk_Chunk* chunk = lmk_lifetime_resolve_chunk(lifetime, address, true);
+        if (is_not_undefined(chunk)) {
+            uv_mutex_unlock(&lifetimeRegistryLock);
+            return chunk;
         }
     }
+    uv_mutex_unlock(&lifetimeRegistryLock);
 
-    // lo is now the index one past the last entry with start <= addr.
-    if (lo == 0) {
-        return false;
-    }
-    size_t idx = lo - 1;
-
-    if (starts[idx] == addr) {
-        // Exact chunk-start match — always valid.
-        return true;
-    }
-
-    // Interior pointer: only accept when allowSubChunk is set.
-    return allowSubChunk && addr < ends[idx];
+    return null;
 }
 
 /* ---------------------------------------------------------------------------

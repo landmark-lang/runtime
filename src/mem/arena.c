@@ -14,10 +14,6 @@ lmk_Arena *lmk_arena_new(size_t capacity) {
     return arena;
 }
 
-static size_t __lmk_align_up(size_t value, size_t alignment) {
-    return (value + (alignment - 1)) & ~(alignment - 1);
-}
-
 static lmk_Arena *lmk_arena_makeChild(lmk_Arena *parent, size_t required) {
     size_t nextCapacity = parent->capacity * 2;
     if (nextCapacity < required) {
@@ -63,7 +59,7 @@ static void lmk_arena_destroy(lmk_Arena *arena) {
         lmk_Chunk *chunk = (lmk_Chunk *)data;
 
         // Move forward.
-        cursor += sizeof(lmk_Chunk) + chunk->$size;
+        cursor += lmk_chunk_allocation_span(chunk->$size);
 
         // Then we move forward.
         if (is_not_undefined(chunk->deallocator)) {
@@ -78,7 +74,7 @@ static void lmk_arena_destroy(lmk_Arena *arena) {
 
 lmk_Chunk *lmk_arena_allocChunk(lmk_Arena *arena, size_t size, int type) {
     lmk_Arena *current = arena;
-    const size_t required = __lmk_align_up(size + sizeof(lmk_Chunk), alignof(max_align_t));
+    const size_t required = lmk_chunk_allocation_span(size);
 
     // While there is still more space to be given...
     while (current->capacity < current->size + required) {

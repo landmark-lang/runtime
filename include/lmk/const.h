@@ -403,6 +403,16 @@ typedef struct __lmk_Chunk {
     lmk_destructor deallocator;
 } lmk_Chunk;
 
+_Static_assert(offsetof(lmk_Chunk, lifetime) % _Alignof(void*) == 0,
+               "lmk_Chunk lifetime field must remain pointer-aligned.");
+_Static_assert(sizeof(lmk_Chunk) % _Alignof(max_align_t) == 0,
+               "lmk_Chunk header size must preserve user-data alignment.");
+
+inline static size_t lmk_chunk_allocation_span(size_t payloadSize) {
+    const size_t alignment = _Alignof(max_align_t);
+    return (sizeof(lmk_Chunk) + payloadSize + (alignment - 1)) & ~(alignment - 1);
+}
+
 /**
  * A structure used to internally represent a lifetime. None of the fields get exposed to the Landmark environment so this is fair game. Inside
  * of Landmark, the Lifetime type is very opaque.
@@ -894,6 +904,8 @@ lmk_Lifetime* lmk_lifetime_root(lmk_Lifetime* lifetime);
 void lmk_lifetime_pin(lmk_Lifetime* lifetime);
 void lmk_lifetime_unpin(lmk_Lifetime* lifetime);
 uint8_t lmk_lifetime_canRelease(lmk_Lifetime* lifetime);
+lmk_Chunk* lmk_lifetime_resolve_chunk(lmk_Lifetime* lifetime, const void* ptr, uint8_t allowSubChunk);
+lmk_Chunk* lmk_alloc_resolve_chunk(const void* address);
 lmk_Chunk* lmk_mem_alloc(size_t size, int type);
 void lmk_arena_deallocate(lmk_Arena* arena);
 lmk_Chunk* lmk_arena_allocChunk(lmk_Arena* arena, size_t size, int type);
@@ -1225,11 +1237,7 @@ inline static uint8_t lmk_alloc_validate(void* address) {
         return false;
     }
 
-    // Then continue.
-    char* __readable = (char*)address;
-
-    // Then validate it as follows.i
-    return lmk_mem_validate((void*)(__readable - sizeof(lmk_Chunk)));
+    return is_not_undefined(lmk_alloc_resolve_chunk(address));
 }
 
 /**
@@ -1239,8 +1247,7 @@ inline static uint8_t lmk_alloc_validate(void* address) {
  * runtime to be found. Does not validate it so the caller is in charge of doing that.
  */
 inline static lmk_Chunk* lmk_alloc_getChunk(void* address) {
-    char* __readable = (char*)address;
-    return (lmk_Chunk*)(__readable - sizeof(lmk_Chunk));
+    return lmk_alloc_resolve_chunk(address);
 }
 
 #endif  // __std_lmk_runtime
