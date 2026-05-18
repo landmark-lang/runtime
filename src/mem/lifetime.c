@@ -10,6 +10,8 @@ static size_t lifetimeRegistryCapacity = 0;
 static atomic_uchar lifetimeRegistryReady = false;
 static uv_mutex_t lifetimeRegistryLock;
 
+void __lmk_lifetime_ledger_insert(lmk_Lifetime* lifetime, uintptr_t start, uintptr_t end);
+
 static size_t getArenaSize() {
     size_t length = 512;
     char* buffer = lmk_libc_malloc(length);
