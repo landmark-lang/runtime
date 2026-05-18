@@ -424,7 +424,7 @@ static void __lmk_runtime_scheduler_tick(uv_idle_t* handle) {
 }
 
 static void __lmk_runtime_on_wake(uv_async_t* asyncHandle) {
-    lmk_Runtime* runtime = (lmk_Runtime*)asyncHandle->data;
+    lmk_Runtime* runtime = asyncHandle->data;
     __lmk_runtime_process_completions(runtime);
 
     if (atomic_load_explicit(&runtime->schedulerState.schedulerActive, memory_order_acquire)) {
@@ -439,7 +439,7 @@ static void __lmk_runtime_on_wake(uv_async_t* asyncHandle) {
 }
 
 static void __lmk_runtime_execute_work(uv_work_t* req) {
-    lmk_OffloadRequest* work = (lmk_OffloadRequest*)req->data;
+    lmk_OffloadRequest* work = req->data;
     work->result = work->worker(work->payload);
     work->next = null;
 
