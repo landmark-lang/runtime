@@ -18,6 +18,7 @@
 typedef struct {
     uv_write_t req;   /* must be first — cast-compatible with uv_write_t* */
     lmk_Thread* thread;
+    lmk_LandmarkTTYStream* stream;
     size_t length;
     char data[];      /* inline copy of the text to be written */
 } lmk_ConsoleWriteFrame;
@@ -28,6 +29,7 @@ static void __lmk_onWriteComplete(uv_write_t* req, int status) {
         const char* err = uv_err_name(status);
         lmk_runtime_panic(frame->thread, __lmk_string_new(err, strlen(err), false));
     }
+    lmk_tty_stream_release(frame->stream);
     __lmk_chunk_dealloc(frame);
 }
 
@@ -42,27 +44,42 @@ static void __lmk_onWriteComplete(uv_write_t* req, int status) {
  * boundary regardless of which task-local or object lifetime the caller
  * was running in.
  */
-static void __lmk_write_to_stream(uv_stream_t* stream, lmk_Thread* thread,
+static void __lmk_write_to_stream(lmk_Thread* thread, uv_file fd,
                                    const char* data, size_t length) {
-    if (is_undefined(stream) || is_undefined(data) || length == 0) {
+    if (is_undefined(thread) || is_undefined(data) || length == 0) {
         return;
     }
+
+    int streamStatus = 0;
+    lmk_LandmarkTTYStream* ttyStream = lmk_tty_stream_acquire(thread, fd, 0, false, &streamStatus);
+    if (is_undefined(ttyStream)) {
+        const char* err = uv_err_name(streamStatus);
+        lmk_runtime_panic(thread, __lmk_string_new(err, strlen(err), false));
+        return;
+    }
+
     lmk_ConsoleWriteFrame* frame =
         (lmk_ConsoleWriteFrame*)__lmk_chunk_alloc(sizeof(lmk_ConsoleWriteFrame) + length);
     frame->thread = thread;
+    frame->stream = ttyStream;
     frame->length = length;
     memcpy(frame->data, data, length);
     uv_buf_t buf = uv_buf_init(frame->data, (unsigned int)length);
-    uv_write(&frame->req, stream, &buf, 1, __lmk_onWriteComplete);
+    int writeStatus = uv_write(&frame->req, lmk_tty_stream_uv(ttyStream), &buf, 1, __lmk_onWriteComplete);
+    if (writeStatus < 0) {
+        lmk_tty_stream_release(ttyStream);
+        __lmk_chunk_dealloc(frame);
+        lmk_runtime_panic(thread, __lmk_string_new(uv_err_name(writeStatus), strlen(uv_err_name(writeStatus)), false));
+    }
 }
 
 void lmk_io_printStdout(lmk_Thread* isolate, lmk_String* str) {
-    __lmk_write_to_stream((uv_stream_t*)isolate->stdOut, isolate,
+    __lmk_write_to_stream(isolate, LMK_IO_STDOUT,
                            (const char*)str->data, str->length);
 }
 
 void lmk_io_printStdErr(lmk_Thread* isolate, lmk_String* str) {
-    __lmk_write_to_stream((uv_stream_t*)isolate->stdErr, isolate,
+    __lmk_write_to_stream(isolate, LMK_IO_STDERR,
                            (const char*)str->data, str->length);
 }
 
@@ -73,6 +90,7 @@ void lmk_io_printStdErr(lmk_Thread* isolate, lmk_String* str) {
 typedef struct {
     lmk_String* output;
     lmk_Task*   task;
+    lmk_LandmarkTTYStream* stream;
 } lmk_ReadStdinCtx;
 
 static void __lmk_stdin_alloc_cb(uv_handle_t* handle, size_t suggested_size,
@@ -101,7 +119,8 @@ static void __lmk_stdin_read_cb(uv_stream_t* stream, ssize_t nread,
 
     /* Stop reading and restore the handle's data pointer. */
     uv_read_stop(stream);
-    stream->data = null;
+    stream->data = ctx->stream;
+    lmk_tty_stream_release(ctx->stream);
     __lmk_chunk_dealloc(ctx);
 
     if (is_not_undefined(output)) {
@@ -135,7 +154,22 @@ void lmk_io_readStdIn(lmk_Thread* isolate, lmk_String* output, lmk_Task* task) {
         (lmk_ReadStdinCtx*)__lmk_chunk_alloc(sizeof(lmk_ReadStdinCtx));
     ctx->output = output;
     ctx->task   = task;
-    isolate->stdIn->data = ctx;
-    uv_read_start((uv_stream_t*)isolate->stdIn,
-                  __lmk_stdin_alloc_cb, __lmk_stdin_read_cb);
+    int streamStatus = 0;
+    lmk_LandmarkTTYStream* stdinStream = lmk_tty_stream_acquire(isolate, LMK_IO_STDIN, 1, true, &streamStatus);
+    if (is_undefined(stdinStream)) {
+        lmk_runtime_panic(isolate, __lmk_string_new(uv_err_name(streamStatus), strlen(uv_err_name(streamStatus)), false));
+        __lmk_chunk_dealloc(ctx);
+        return;
+    }
+    ctx->stream = stdinStream;
+
+    stdinStream->handle.data = ctx;
+    int readStatus = uv_read_start((uv_stream_t*)&stdinStream->handle,
+                                   __lmk_stdin_alloc_cb, __lmk_stdin_read_cb);
+    if (readStatus < 0) {
+        stdinStream->handle.data = stdinStream;
+        lmk_tty_stream_release(stdinStream);
+        __lmk_chunk_dealloc(ctx);
+        lmk_runtime_panic(isolate, __lmk_string_new(uv_err_name(readStatus), strlen(uv_err_name(readStatus)), false));
+    }
 }

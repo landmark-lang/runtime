@@ -1,5 +1,6 @@
 #include <lmk/const.h>
 #include <limits.h>
+#include <stdlib.h>
 
 void* __lmk_chunk_alloc(size_t size) {
     return lmk_chunk_alloc(__static, size, 0);
@@ -14,7 +15,7 @@ void* __lmk_chunk_realloc(void* ptr, size_t size) {
 
     //! Validate the memory to ensure we made it.
     if (!lmk_alloc_validate(ptr)) {
-        lmk_runtime_panic($mainThread, __lmk_string_new("Unable to reallocate memory that was created outside of the Landmark runtime using the Landmark internal helpers.", 113, false));
+        return realloc(ptr, size);
     }
 
     // Get the previous chunk of memory.
@@ -40,5 +41,12 @@ void* __lmk_chunk_calloc(size_t count, size_t size) {
 }
 
 void __lmk_chunk_dealloc(void* address) {
+    if (is_undefined(address)) {
+        return;
+    }
+    if (!lmk_alloc_validate(address)) {
+        free(address);
+        return;
+    }
     lmk_chunk_dealloc(__static, address);
 }

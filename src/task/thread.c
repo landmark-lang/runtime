@@ -180,17 +180,9 @@ void lmk_thread_setup(lmk_Thread* thread) {
         uv_loop_init(isolate);
     }
 
-    uv_tty_t* lmk_stdin = __lmk_chunk_alloc(sizeof(uv_tty_t));
-    uv_tty_t* lmk_stdout = __lmk_chunk_alloc(sizeof(uv_tty_t));
-    uv_tty_t* lmk_stderr = __lmk_chunk_alloc(sizeof(uv_tty_t));
-
-    uv_tty_init(isolate, lmk_stdin, LMK_IO_STDIN, 0);
-    uv_tty_init(isolate, lmk_stdout, LMK_IO_STDOUT, 0);
-    uv_tty_init(isolate, lmk_stderr, LMK_IO_STDERR, 0);
-
-    thread->stdIn = lmk_stdin;
-    thread->stdOut = lmk_stdout;
-    thread->stdErr = lmk_stderr;
+    thread->stdIn = null;
+    thread->stdOut = null;
+    thread->stdErr = null;
 
     lmk_runtime_init(thread->runtime, isolate, 256);
     thread->runtime->owner = thread;
