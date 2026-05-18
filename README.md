@@ -81,9 +81,17 @@ This saves 8 bytes per allocation on 64-bit targets with no change to any extern
 
 The three magic-byte fields (`$magic0`, `$magic1`, `$magic2`) remain the first line of defense against wild-pointer corruption; the `lmk_mem_validate` / `lmk_alloc_validate` helpers gate every deallocation and reallocation path.
 
+To keep that pointer math stable across compiler padding rules, the runtime now enforces compile-time chunk-header invariants:
+
+- `lmk_Chunk` is aligned to `max_align_t`
+- the `lifetime` pointer remains pointer-aligned inside the header
+- `sizeof(lmk_Chunk)` must stay aligned so `lmk_chunk_data(chunk)` always yields a correctly aligned user pointer
+
+Arena traversal uses the same padded allocation span (`lmk_chunk_allocation_span(...)`) that allocation uses, preventing teardown from drifting into the middle of a padded chunk on architectures where the raw header size is not naturally equal to the padded span.
+
 ### Per-Lifetime Range Ledger
 
-Each `lmk_Lifetime` now maintains a sorted range ledger — a pair of `uintptr_t[]` arrays (`rangeStarts` / `rangeEnds`) allocated independently of the arena so that the ledger is never affected by arena growth.  Every `lmk_chunk_alloc` call inserts the chunk's half-open user-data interval `[start, start+size)` into the ledger in O(log N) time via binary-search insertion.
+Each `lmk_Lifetime` now maintains a sorted range ledger — a pair of `uintptr_t[]` arrays (`rangeStarts` / `rangeEnds`) allocated independently of the arena so that the ledger is never affected by arena growth.  Every `lmk_chunk_alloc` call inserts the chunk's half-open user-data interval `[start, start+size)` into the ledger in O(log N) time via binary-search insertion, and every move/remove/deallocation path removes or transfers the same interval so the ledger never goes stale.
 
 At lifetime teardown the ledger arrays are freed before the arena is released, keeping the two allocation layers cleanly separated.
 
@@ -98,6 +106,16 @@ uint8_t ok = lmk_lifetime_contains(lifetime, ptr, /*allowSubChunk=*/1);
 ```
 
 The implementation performs an O(log N) binary search and returns in nanoseconds regardless of how many chunks the lifetime holds.
+
+### Global Sub-Chunk Resolution
+
+Exact header validation is still the fast path, but it is no longer the only path.  If a pointer lands inside a valid chunk — for example because:
+
+- libuv returned a `uv_buf_t.base` that does not exactly equal the original allocation base
+- reflection returned a field pointer inside an object allocation
+- parser/string code passed around a sliced fat-pointer
+
+the runtime now falls back to the lifetime ledgers to resolve that interior pointer back to the root chunk before validating, freeing, or moving it.  This keeps the magic-byte check authoritative while making pointer slicing safe across TCP, UDP, FS, TTY, and reflection flows.
 
 ### Hierarchical Bottom-Up Validation
 

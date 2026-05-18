@@ -147,6 +147,7 @@ static void echo_task_cb(lmk_Task *task, void *raw) {
 typedef struct {
     lmk_Environment *env;
     lmk_Lifetime *serverLifetime;
+    lmk_Lifetime *pendingClientLifetime;
     lmk_UvTcp *server;
     lmk_UvTcp *pendingClient;
     lmk_UvRequest *acceptReq;
@@ -165,6 +166,10 @@ static void accept_loop_task_cb(lmk_Task *task, void *raw) {
         lmk_uv_request_is_complete(d->acceptReq)) {
         int status = lmk_uv_request_status(d->acceptReq);
         if (status < 0) {
+            if (is_not_undefined(d->pendingClientLifetime)) {
+                lmk_lifetime_dealloc(d->pendingClientLifetime);
+                d->pendingClientLifetime = null;
+            }
             lmk_console_eprint(d->env->thread, "Accept error: ", 14);
             lmk_console_eprint(d->env->thread,
                                uv_err_name(status), strlen(uv_err_name(status)));
@@ -181,11 +186,8 @@ static void accept_loop_task_cb(lmk_Task *task, void *raw) {
              * This is equivalent to allocating with malloc per-connection and
              * calling free on each piece individually — but safer and faster.
              */
-            lmk_Lifetime *clientLifetime = lmk_lifetime_newClass(d->env->thread,
-                                                                 lmk_LifetimeObject, __static);
-
-            /* Transfer ownership of pendingClient into the new lifetime. */
-            lmk_lifetime_move(clientLifetime, d->pendingClient);
+            lmk_Lifetime *clientLifetime = d->pendingClientLifetime;
+            d->pendingClientLifetime = null;
 
             EchoClientData *cd = lmk_chunk_alloc(clientLifetime, sizeof(EchoClientData), lmk_TypeRunnable);
             cd->env = d->env;
@@ -202,6 +204,7 @@ static void accept_loop_task_cb(lmk_Task *task, void *raw) {
         }
 
         d->acceptReq = null;
+        d->pendingClient = null;
     }
 
     /* ----------------------------------------------------------------
@@ -216,7 +219,10 @@ static void accept_loop_task_cb(lmk_Task *task, void *raw) {
      *   uv_listen(server, BACKLOG, connection_cb);
      *   // inside connection_cb: uv_accept(server, client); start reads.
      * ---------------------------------------------------------------- */
-    d->pendingClient = lmk_tcp_new(d->serverLifetime, d->env->thread, ctx);
+    d->pendingClientLifetime = lmk_lifetime_newClass(d->env->thread,
+                                                     lmk_LifetimeObject,
+                                                     __static);
+    d->pendingClient = lmk_tcp_new(d->pendingClientLifetime, d->env->thread, ctx);
     d->acceptReq = lmk_tcp_accept_async(d->serverLifetime, d->env->thread, ctx, task, d->server, d->pendingClient, BACKLOG);
     task->state = lmk_TaskBlocked;
 }
@@ -280,6 +286,7 @@ void lmk_main(lmk_Environment *env) {
     AcceptLoopData *ald = lmk_chunk_alloc(serverLifetime, sizeof(AcceptLoopData), lmk_TypeRunnable);
     ald->env = env;
     ald->serverLifetime = serverLifetime;
+    ald->pendingClientLifetime = null;
     ald->server = server;
     ald->pendingClient = null;
     ald->acceptReq = null;

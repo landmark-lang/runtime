@@ -353,7 +353,7 @@ typedef struct __lmk_Arena {
  * The user-data region immediately follows this header in memory; use lmk_chunk_data(chunk) to obtain its address rather than storing a
  * redundant pointer inside the header itself.
  */
-typedef struct __lmk_Chunk {
+typedef struct __attribute__((aligned(__alignof__(max_align_t)))) __lmk_Chunk {
     /**
      * First magic byte. This is the first of the bytes used to validate if a given chunk of memory is actually allocated by the Landmark
      * runtime. I mean, if it isn't, we do not want anybody to be able to free it, right?
@@ -402,6 +402,18 @@ typedef struct __lmk_Chunk {
      */
     lmk_destructor deallocator;
 } lmk_Chunk;
+
+_Static_assert(offsetof(lmk_Chunk, lifetime) % _Alignof(void*) == 0,
+               "lmk_Chunk lifetime field must remain pointer-aligned.");
+_Static_assert(_Alignof(lmk_Chunk) >= _Alignof(max_align_t),
+               "lmk_Chunk alignment must satisfy the runtime allocation contract.");
+_Static_assert(sizeof(lmk_Chunk) % _Alignof(max_align_t) == 0,
+               "lmk_Chunk header size must preserve user-data alignment.");
+
+inline static size_t lmk_chunk_allocation_span(size_t payloadSize) {
+    const size_t alignment = _Alignof(max_align_t);
+    return (sizeof(lmk_Chunk) + payloadSize + (alignment - 1)) & ~(alignment - 1);
+}
 
 /**
  * A structure used to internally represent a lifetime. None of the fields get exposed to the Landmark environment so this is fair game. Inside
@@ -894,6 +906,8 @@ lmk_Lifetime* lmk_lifetime_root(lmk_Lifetime* lifetime);
 void lmk_lifetime_pin(lmk_Lifetime* lifetime);
 void lmk_lifetime_unpin(lmk_Lifetime* lifetime);
 uint8_t lmk_lifetime_canRelease(lmk_Lifetime* lifetime);
+lmk_Chunk* lmk_lifetime_resolve_chunk(lmk_Lifetime* lifetime, const void* ptr, uint8_t allowSubChunk);
+lmk_Chunk* lmk_alloc_resolve_chunk(const void* address);
 lmk_Chunk* lmk_mem_alloc(size_t size, int type);
 void lmk_arena_deallocate(lmk_Arena* arena);
 lmk_Chunk* lmk_arena_allocChunk(lmk_Arena* arena, size_t size, int type);
@@ -1225,11 +1239,7 @@ inline static uint8_t lmk_alloc_validate(void* address) {
         return false;
     }
 
-    // Then continue.
-    char* __readable = (char*)address;
-
-    // Then validate it as follows.i
-    return lmk_mem_validate((void*)(__readable - sizeof(lmk_Chunk)));
+    return is_not_undefined(lmk_alloc_resolve_chunk(address));
 }
 
 /**
@@ -1239,8 +1249,7 @@ inline static uint8_t lmk_alloc_validate(void* address) {
  * runtime to be found. Does not validate it so the caller is in charge of doing that.
  */
 inline static lmk_Chunk* lmk_alloc_getChunk(void* address) {
-    char* __readable = (char*)address;
-    return (lmk_Chunk*)(__readable - sizeof(lmk_Chunk));
+    return lmk_alloc_resolve_chunk(address);
 }
 
 #endif  // __std_lmk_runtime
