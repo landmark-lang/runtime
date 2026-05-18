@@ -229,6 +229,19 @@ static void __lmk_runtime_activate_scheduler(lmk_Runtime* runtime) {
     atomic_store_explicit(&runtime->schedulerState.schedulerActive, true, memory_order_release);
     if (is_not_undefined(runtime->owner) &&
         atomic_load_explicit(&runtime->owner->active, memory_order_acquire)) {
+        /*
+         * Queue Wake Lock: reference the wake handle so uv_run stays alive
+         * while there are pending continuations in the local task queue.
+         * Without this, uv_run may exit between the moment an I/O handle
+         * closes (e.g. stdin after a read) and the moment the idle scheduler
+         * runs the queued continuation — the event loop sees zero active
+         * referenced handles and terminates prematurely.
+         *
+         * The matching uv_unref calls in __lmk_runtime_scheduler_tick (queue
+         * drain) and __lmk_runtime_on_wake (spurious wake) release the lock
+         * once there is no more pending computational work.
+         */
+        uv_ref((uv_handle_t*)&runtime->wake);
         uv_async_send(&runtime->wake);
     }
 }
@@ -399,6 +412,11 @@ static void __lmk_runtime_scheduler_tick(uv_idle_t* handle) {
     if (localEmpty) {
         atomic_store_explicit(&runtime->schedulerState.schedulerActive, false, memory_order_release);
         uv_idle_stop(&runtime->scheduler);
+        /* Queue Wake Lock: release the reference acquired in
+         * __lmk_runtime_activate_scheduler now that the local task queue is
+         * empty.  This allows uv_run to exit naturally once all I/O handles
+         * are also done. */
+        uv_unref((uv_handle_t*)&runtime->wake);
         return;
     }
 
@@ -411,6 +429,12 @@ static void __lmk_runtime_on_wake(uv_async_t* asyncHandle) {
 
     if (atomic_load_explicit(&runtime->schedulerState.schedulerActive, memory_order_acquire)) {
         uv_idle_start(&runtime->scheduler, __lmk_runtime_scheduler_tick);
+    } else {
+        /* Queue Wake Lock: release the reference acquired in
+         * __lmk_runtime_activate_scheduler when there is nothing left to
+         * schedule (e.g. the queue was already drained before this wake
+         * callback fired). */
+        uv_unref((uv_handle_t*)&runtime->wake);
     }
 }
 

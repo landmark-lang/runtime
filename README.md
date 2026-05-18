@@ -49,6 +49,18 @@ The execution chain is:
 - The total pinned-thread count is capped by `lmk_thread_setPinnedLimit(...)` or `LMK_PINNED_THREAD_LIMIT`.
 - Every thread has a diagnostic name; if none is provided, the runtime assigns `thread-<atomic-id>`.
 
+### Queue Wake Lock
+Each runtime holds a `uv_async_t wake` handle that is **unreferenced by default** so it does not prevent `uv_run` from exiting when all real I/O work is complete.
+
+When a task continuation is enqueued while there are no other active I/O handles keeping the loop alive (for example, between the moment stdin closes after a read and the moment stdout is acquired for the echo write), `uv_run` would otherwise exit before the scheduler processes the pending continuation.
+
+To prevent this **premature loop drain**:
+- `__lmk_runtime_activate_scheduler` calls `uv_ref(&runtime->wake)` before `uv_async_send`.  This temporarily makes the wake handle count toward `uv__loop_alive`, bridging the gap between the last I/O handle closing and the first I/O handle of the next continuation opening.
+- `__lmk_runtime_scheduler_tick` calls `uv_unref(&runtime->wake)` when the local queue drains to empty.
+- `__lmk_runtime_on_wake` calls `uv_unref(&runtime->wake)` on spurious wakes where `schedulerActive` is already false.
+
+**Do not remove these `uv_ref`/`uv_unref` calls** without understanding this invariant: any code path that enqueues a task continuation and immediately closes an I/O handle relies on the Queue Wake Lock to keep the loop alive until the continuation executes.
+
 ## Lifetime Guardrails
 - Request structs and I/O buffers are allocated through `lmk_chunk_alloc(...)`, so they remain arena-backed.
 - `lmk_UvHandleBase` pins its owning lifetime plus the context lifetimes until `lmk_uv_handle_close(...)` finishes.
