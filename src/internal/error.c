@@ -23,8 +23,8 @@ static void __lmk_thread_dumpCallStack(lmk_CallStack* stack) {
 
 static lmk_String __lmk_error_copy(lmk_Lifetime* lifetime, const char* value) {
     const char* text = is_not_undefined(value) ? value : "";
-    size_t length = strlen(text);
-    uint8_t* copy = (uint8_t*)lmk_chunk_alloc(lifetime, length + 1, lmk_TypeString);
+    const size_t length = strlen(text);
+    uint8_t* copy = lmk_chunk_alloc(lifetime, length + 1, lmk_TypeString);
     memcpy(copy, text, length);
     copy[length] = '\0';
     return (lmk_String){
@@ -82,7 +82,7 @@ void lmk_runtime_log_error(const lmk_LandmarkError* error) {
 
 void lmk_runtime_panic(lmk_Thread* isolate, lmk_String* str) {
     lmk_Thread* thread = is_not_undefined(isolate) ? isolate : $mainThread;
-    const char* message = (is_not_undefined(str) && is_not_undefined(str->data)) ? (const char*)str->data : "Unhandled runtime panic.";
+    const char* message = is_not_undefined(str) && is_not_undefined(str->data) ? (const char*)str->data : "Unhandled runtime panic.";
 
     if (is_not_undefined(thread) &&
         is_not_undefined(thread->runtime) &&

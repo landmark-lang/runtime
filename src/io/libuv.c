@@ -607,7 +607,7 @@ lmk_UvRequest* lmk_uv_stream_write(lmk_Lifetime* lifetime, lmk_Runtime* runtime,
 }
 
 lmk_UvRequest* lmk_uv_stream_read(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, uv_stream_t* stream, lmk_IoBuffer* buffer) {
-    lmk_UvHandleBase* base = (lmk_UvHandleBase*)stream->data;
+    lmk_UvHandleBase* base = stream->data;
     lmk_UvRequest* request = __lmk_uv_request_new(lifetime, runtime, task, parentContext, lmk_UvRequestStreamRead);
     request->buffer = buffer;
     request->handleOwner = base;
