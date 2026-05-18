@@ -19,6 +19,7 @@ The runtime now combines:
 - work-stealing across standard worker threads
 - opt-in pinned threads that stay isolated from stealing
 - arena-backed libuv request/handle wrappers that can resume Landmark tasks or drive `lmk_Completer` polling
+- lifecycle hooks (`lmk$onPanic`, `lmk$onExit`) for graceful teardown dispatch
 
 ## Architecture Relationship
 The execution chain is:
@@ -46,6 +47,7 @@ The execution chain is:
 - Pinned threads never push work into the global queue and never participate in work-stealing.
 - Tasks dispatched onto a pinned thread stay on that thread's event loop until completion.
 - The total pinned-thread count is capped by `lmk_thread_setPinnedLimit(...)` or `LMK_PINNED_THREAD_LIMIT`.
+- Every thread has a diagnostic name; if none is provided, the runtime assigns `thread-<atomic-id>`.
 
 ## Lifetime Guardrails
 - Request structs and I/O buffers are allocated through `lmk_chunk_alloc(...)`, so they remain arena-backed.
@@ -231,6 +233,8 @@ Runtime faults are now represented as `lmk_LandmarkError` instead of immediate p
 Each field is an `lmk_String` fat-pointer (`length` + `data`).  
 When a task faults, the runtime sets the task exception flag and stores the structured error on the task; if a catch handler is attached (`lmk_task_set_catch`) it receives the error.  
 If no catch handler exists, the runtime logs the structured error and stops the owning thread loop cleanly.
+For faults outside active task execution (scheduler/reactor/thread-level faults), the current thread stores the error in `thread->uncaught_error` and dispatches `lmk$onPanic` before loop shutdown.
+Before a thread reaches terminal runtime shutdown, the runtime dispatches `lmk$onExit`.
 
 ---
 
@@ -248,6 +252,8 @@ If no catch handler exists, the runtime logs the structured error and stops the 
 
 ## Pinned Thread APIs
 - `lmk_thread_initPinned()`
+- `lmk_thread_initPinnedNamed(const char* name)`
+- `lmk_thread_initNamed(const char* name)`
 - `lmk_thread_setPinnedLimit(size_t limit)`
 - `lmk_thread_getPinnedLimit()`
 - `lmk_thread_get_all_pinned(...)`
