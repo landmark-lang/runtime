@@ -1204,11 +1204,11 @@ int lmk_uv_handle_close(lmk_UvHandleBase* handle);
 /**
  * @since 0.0.1
  *
- * Helper function used to internally validate whether or not a chunk is actually fine and safe to handle with the Landmark runtime. Basically validates if this
+ * Helper function used to internally validate whether a chunk is actually fine and safe to handle with the Landmark runtime. Basically validates if this
  * was allocated using the Landmark pipeline or not. This validates the address it is given as if it were an actual Landmark Chunk of memory.
  */
 inline static uint8_t lmk_mem_validate(void* address) {
-    lmk_Chunk* chunk = (lmk_Chunk*)address;
+    lmk_Chunk* chunk = address;
     return is_not_undefined(chunk) && chunk->$magic0 == LMK_OBJ_MAGIC0 && chunk->$magic1 == LMK_OBJ_MAGIC1 && chunk->$magic2 == LMK_OBJ_MAGIC2;
 }
 

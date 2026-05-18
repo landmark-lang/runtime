@@ -376,7 +376,7 @@ void* lmk_uv_request_pointer(lmk_UvRequest* request) {
 }
 
 lmk_UvTcp* lmk_uv_tcp_new(lmk_Lifetime* lifetime, lmk_Thread* thread, lmk_Context parentContext) {
-    lmk_UvTcp* tcp = (lmk_UvTcp*)lmk_chunk_alloc(lifetime, sizeof(lmk_UvTcp), lmk_TypeStream);
+    lmk_UvTcp* tcp = lmk_chunk_alloc(lifetime, sizeof(lmk_UvTcp), lmk_TypeStream);
     memset(tcp, 0, sizeof(lmk_UvTcp));
     __lmk_uv_handle_init_base(&tcp->base, lifetime, thread, parentContext, (uv_handle_t*)&tcp->handle);
     if (uv_tcp_init(thread->eventLoop, &tcp->handle) < 0) {

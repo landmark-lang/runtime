@@ -78,7 +78,7 @@ static void lmk_arena_destroy(lmk_Arena *arena) {
 
 lmk_Chunk *lmk_arena_allocChunk(lmk_Arena *arena, size_t size, int type) {
     lmk_Arena *current = arena;
-    size_t required = __lmk_align_up(size + sizeof(lmk_Chunk), alignof(max_align_t));
+    const size_t required = __lmk_align_up(size + sizeof(lmk_Chunk), alignof(max_align_t));
 
     // While there is still more space to be given...
     while (current->capacity < current->size + required) {

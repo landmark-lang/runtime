@@ -18,7 +18,7 @@ lmk_Lifetime* __static = null;
 static void __lmk_run_main(uv_idle_t* mainFn) {
     // Save the args pointer before freeing the idle handle so we don't
     // access mainFn->data after it has been logically deallocated.
-    char** args = (char**)mainFn->data;
+    char** args = mainFn->data;
 
     // We only want to call this once.
     uv_idle_stop(mainFn);
