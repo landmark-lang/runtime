@@ -4,6 +4,8 @@
 #include <strings.h>
 
 static size_t arenaSize = 0;
+static const size_t LMK_LIFETIME_REGISTRY_INITIAL_CAPACITY = 32;
+static const size_t LMK_LIFETIME_LEDGER_INITIAL_CAPACITY = 16;
 static lmk_Lifetime** lifetimeRegistry = null;
 static size_t lifetimeRegistryCount = 0;
 static size_t lifetimeRegistryCapacity = 0;
@@ -57,7 +59,9 @@ static void __lmk_lifetime_registry_register(lmk_Lifetime* lifetime) {
     uv_mutex_lock(&lifetimeRegistryLock);
 
     if (lifetimeRegistryCount >= lifetimeRegistryCapacity) {
-        size_t newCapacity = lifetimeRegistryCapacity == 0 ? 32 : lifetimeRegistryCapacity * 2;
+        size_t newCapacity = lifetimeRegistryCapacity == 0
+                           ? LMK_LIFETIME_REGISTRY_INITIAL_CAPACITY
+                           : lifetimeRegistryCapacity * 2;
         lmk_Lifetime** resized =
             (lmk_Lifetime**)realloc(lifetimeRegistry, newCapacity * sizeof(lmk_Lifetime*));
         if (is_undefined(resized)) {
@@ -518,7 +522,9 @@ void lmk_mem_dealloc(lmk_Chunk* chunk) {
 void __lmk_lifetime_ledger_insert(lmk_Lifetime* lifetime, uintptr_t start, uintptr_t end) {
     // Grow the ledger if needed (doubling strategy, initial capacity 16).
     if (lifetime->rangeCount >= lifetime->rangeCapacity) {
-        size_t newCap = lifetime->rangeCapacity == 0 ? 16 : lifetime->rangeCapacity * 2;
+        size_t newCap = lifetime->rangeCapacity == 0
+                      ? LMK_LIFETIME_LEDGER_INITIAL_CAPACITY
+                      : lifetime->rangeCapacity * 2;
         uintptr_t* newStarts = (uintptr_t*)malloc(newCap * sizeof(uintptr_t));
         uintptr_t* newEnds = (uintptr_t*)malloc(newCap * sizeof(uintptr_t));
         if (is_undefined(newStarts) || is_undefined(newEnds)) {
