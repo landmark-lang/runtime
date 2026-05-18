@@ -60,6 +60,7 @@ int main(int argc, char** args) {
 
     // Next, we would ideally want to parse all the arguments here.
     int result = uv_run($mainThread->eventLoop, UV_RUN_DEFAULT);
+    __lmk_runtime_invoke_on_exit($mainThread, result);
 
     // After running the event loop, clean up all memory that was allocated while it was still up and running.
     lmk_runtime_shutdown($mainThread->runtime);

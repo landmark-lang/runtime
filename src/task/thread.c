@@ -1,5 +1,6 @@
 #include <lmk/const.h>
 #include <limits.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -13,6 +14,7 @@ static size_t $threadCount = 0;
 static size_t $threadCapacity = 32;
 static size_t $pinnedThreadLimit = 0;
 static atomic_uchar $threadListReady = false;
+static atomic_ullong $threadNameCounter = 0;
 static uv_mutex_t $threadListLock;
 
 static void __lmk_thread_ensure_registry(void) {
@@ -124,6 +126,23 @@ static void __lmk_thread_mark_inactive(lmk_Thread* thread) {
     atomic_store_explicit(&thread->active, false, memory_order_release);
 }
 
+static lmk_String* __lmk_thread_make_name(const char* requestedName) {
+    const char* source = requestedName;
+    char generated[64] = {0};
+
+    if (is_undefined(source) || source[0] == '\0') {
+        unsigned long long id = atomic_fetch_add_explicit(&$threadNameCounter, 1, memory_order_acq_rel) + 1ULL;
+        int written = snprintf(generated, sizeof(generated), "thread-%llu", id);
+        if (written < 0) {
+            source = "thread-0";
+        } else {
+            source = generated;
+        }
+    }
+
+    return lmk_string_new(__static, (char*)source, strlen(source), false);
+}
+
 static void __lmk_thread_bootstrap(void* data) {
     lmk_ThreadStartData* startData = (lmk_ThreadStartData*)data;
     lmk_Thread* thread = startData->thread;
@@ -139,6 +158,7 @@ static void __lmk_thread_bootstrap(void* data) {
     }
 
     uv_run(thread->eventLoop, UV_RUN_DEFAULT);
+    __lmk_runtime_invoke_on_exit(thread, 0);
     lmk_runtime_shutdown(thread->runtime);
     while (uv_loop_alive(thread->eventLoop)) {
         uv_run(thread->eventLoop, UV_RUN_NOWAIT);
@@ -147,7 +167,7 @@ static void __lmk_thread_bootstrap(void* data) {
     __lmk_thread_mark_inactive(thread);
 }
 
-lmk_Thread* lmk_thread_initKind(lmk_ThreadKind kind) {
+lmk_Thread* lmk_thread_initKindNamed(lmk_ThreadKind kind, const char* name) {
     lmk_Thread* thread = __lmk_chunk_alloc(sizeof(lmk_Thread));
     memset(thread, 0, sizeof(lmk_Thread));
     thread->eventLoop = (uv_loop_t*)__lmk_chunk_alloc(sizeof(uv_loop_t));
@@ -155,6 +175,8 @@ lmk_Thread* lmk_thread_initKind(lmk_ThreadKind kind) {
     thread->threadID = (uv_thread_t)0;
     thread->kind = kind;
     thread->primary = false;
+    thread->name = __lmk_thread_make_name(name);
+    thread->uncaught_error = null;
     atomic_init(&thread->active, false);
 
     thread->stack.capacity = 32;
@@ -165,12 +187,24 @@ lmk_Thread* lmk_thread_initKind(lmk_ThreadKind kind) {
     return thread;
 }
 
+lmk_Thread* lmk_thread_initKind(lmk_ThreadKind kind) {
+    return lmk_thread_initKindNamed(kind, null);
+}
+
 lmk_Thread* lmk_thread_init() {
     return lmk_thread_initKind(lmk_ThreadStandard);
 }
 
+lmk_Thread* lmk_thread_initNamed(const char* name) {
+    return lmk_thread_initKindNamed(lmk_ThreadStandard, name);
+}
+
 lmk_Thread* lmk_thread_initPinned(void) {
     return lmk_thread_initKind(lmk_ThreadPinned);
+}
+
+lmk_Thread* lmk_thread_initPinnedNamed(const char* name) {
+    return lmk_thread_initKindNamed(lmk_ThreadPinned, name);
 }
 
 void lmk_thread_setup(lmk_Thread* thread) {
@@ -183,6 +217,7 @@ void lmk_thread_setup(lmk_Thread* thread) {
     thread->stdIn = null;
     thread->stdOut = null;
     thread->stdErr = null;
+    thread->uncaught_error = null;
 
     lmk_runtime_init(thread->runtime, isolate, 256);
     thread->runtime->owner = thread;

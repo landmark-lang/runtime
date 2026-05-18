@@ -1,6 +1,10 @@
 #include <lmk/const.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+
+void* lmk$onPanic(void* optional_receiver, lmk_Context parent_context, ...) __attribute__((weak));
+void* lmk$onExit(void* optional_receiver, lmk_Context parent_context, ...) __attribute__((weak));
 
 static void __lmk_thread_dumpCallStack(lmk_CallStack* stack) {
     if (is_undefined(stack) || stack->current == (size_t)-1) {
@@ -28,6 +32,33 @@ static lmk_String __lmk_error_copy(lmk_Lifetime* lifetime, const char* value) {
         .length = length,
         .data = copy,
     };
+}
+
+static lmk_Context __lmk_hook_context_for_thread(lmk_Thread* thread) {
+    lmk_Context context = {0};
+    context.staticLifetime = __static;
+    if (is_not_undefined(thread) && thread->stack.current != (size_t)-1) {
+        context = thread->stack.data[thread->stack.current];
+    }
+    return context;
+}
+
+void __lmk_runtime_invoke_on_panic(lmk_Thread* thread, lmk_LandmarkError* error) {
+    if (is_undefined(lmk$onPanic)) {
+        return;
+    }
+
+    lmk_Context context = __lmk_hook_context_for_thread(thread);
+    lmk$onPanic(null, context, error, thread);
+}
+
+void __lmk_runtime_invoke_on_exit(lmk_Thread* thread, int exitCode) {
+    if (is_undefined(lmk$onExit)) {
+        return;
+    }
+
+    lmk_Context context = __lmk_hook_context_for_thread(thread);
+    lmk$onExit(null, context, thread, (void*)(intptr_t)exitCode);
 }
 
 lmk_LandmarkError* lmk_runtime_error_new(lmk_Lifetime* lifetime, const char* code, const char* reason, const char* message) {
@@ -68,6 +99,10 @@ void lmk_runtime_panic(lmk_Thread* isolate, lmk_String* str) {
                                                      "ERR_RUNTIME_PANIC",
                                                      "Runtime panic raised",
                                                      message);
+    if (is_not_undefined(thread)) {
+        thread->uncaught_error = error;
+    }
+    __lmk_runtime_invoke_on_panic(thread, error);
     lmk_runtime_log_error(error);
 
     if (is_not_undefined(thread)) {

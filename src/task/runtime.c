@@ -35,6 +35,10 @@ static void __lmk_runtime_handle_unhandled_error(lmk_Runtime* runtime, lmk_Task*
         return;
     }
 
+    if (is_not_undefined(runtime->owner)) {
+        runtime->owner->uncaught_error = task->exception;
+    }
+    __lmk_runtime_invoke_on_panic(runtime->owner, task->exception);
     lmk_runtime_log_error(task->exception);
     if (is_not_undefined(runtime->owner) && is_not_undefined(runtime->owner->eventLoop)) {
         uv_stop(runtime->owner->eventLoop);

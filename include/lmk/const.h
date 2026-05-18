@@ -589,6 +589,11 @@ typedef struct __lmk_Thread {
     atomic_uchar active;
 
     /**
+     * Human-readable identifier for diagnostics/logging.
+     */
+    lmk_String* name;
+
+    /**
      * This thread's handle to its standard input stream.
      */
     struct __lmk_LandmarkTTYStream* stdIn;
@@ -604,9 +609,9 @@ typedef struct __lmk_Thread {
     struct __lmk_LandmarkTTYStream* stdErr;
 
     /**
-     * The error this thread has come across.
+     * Structured uncaught error captured at thread-level.
      */
-    void* error;
+    lmk_LandmarkError* uncaught_error;
 } lmk_Thread;
 
 /**
@@ -1058,7 +1063,10 @@ void lmk_string_destroy(lmk_Lifetime* lifetime, lmk_String* string);
 // For threading.
 lmk_Thread* lmk_thread_init();
 lmk_Thread* lmk_thread_initKind(lmk_ThreadKind kind);
+lmk_Thread* lmk_thread_initNamed(const char* name);
+lmk_Thread* lmk_thread_initKindNamed(lmk_ThreadKind kind, const char* name);
 lmk_Thread* lmk_thread_initPinned(void);
+lmk_Thread* lmk_thread_initPinnedNamed(const char* name);
 int lmk_thread_start(lmk_Thread* thread, lmk_ThreadEntryPoint entry);
 void lmk_thread_setup(lmk_Thread* thread);
 void lmk_thread_join(lmk_Thread* thread);
@@ -1107,6 +1115,8 @@ void* lmk_execution_frame_callv(lmk_ExecutionFrame frame, void* receiver, lmk_Co
 void lmk_runtime_panic(lmk_Thread* isolate, lmk_String* string);
 lmk_LandmarkError* lmk_runtime_error_new(lmk_Lifetime* lifetime, const char* code, const char* reason, const char* message);
 void lmk_runtime_log_error(const lmk_LandmarkError* error);
+void __lmk_runtime_invoke_on_panic(lmk_Thread* thread, lmk_LandmarkError* error);
+void __lmk_runtime_invoke_on_exit(lmk_Thread* thread, int exitCode);
 
 // For console I/O streaming.
 void lmk_io_printStdout(lmk_Thread* isolate, lmk_String* str);
