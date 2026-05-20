@@ -1184,6 +1184,44 @@ lmk_UvTimer* lmk_uv_timer_new(lmk_Lifetime* lifetime, lmk_Thread* thread, lmk_Co
 lmk_UvRequest* lmk_uv_timer_wait(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, lmk_UvTimer* timer, uint64_t timeout, uint64_t repeat);
 int lmk_uv_timer_stop(lmk_UvTimer* timer);
 
+/**
+ * @since 0.0.3
+ *
+ * @brief High-level "sleep" for a task — created a one-shot timer and
+ * returns the request handle.
+ *
+ * This is a convenience wrapper around lmk_uv_timer_new + lmk_uv_timer_wait.
+ * The caller should store the returned request, set
+ *   task->state = lmk_TaskBlocked;
+ * and return.  When the timeout expires the timer callback re-enqueues the
+ * task, at which point the caller can inspect the request status via
+ * lmk_uv_request_is_complete / lmk_uv_request_status.
+ *
+ * Example (two-phase task callback):
+ *
+ *   typedef struct { lmk_UvRequest* sleepReq; ... } MyData;
+ *
+ *   static void my_task(lmk_Task* task, void* raw) {
+ *       MyData* d = raw;
+ *       if (is_undefined(d->sleepReq)) {
+ *           lmk_Context ctx = { .staticLifetime = __static, .localLifetime = d->local };
+ *           d->sleepReq = landmark_task_sleep(d->local, d->thread, task, ctx, 300);
+ *           task->state = lmk_TaskBlocked;
+ *           return;
+ *       }
+ *       // Timer fired — do work, then complete.
+ *       lmk_task_complete(task);
+ *   }
+ *
+ * @param lifetime  Arena lifetime that owns the timer and request allocations.
+ * @param thread    The thread whose event loop will drive the timer.
+ * @param task      The task to wake when the timer expires.
+ * @param ctx       Execution context (needs staticLifetime + localLifetime).
+ * @param ms        Timeout in milliseconds (one-shot, repeat = 0).
+ * @return A fully-initialised lmk_UvRequest, or null on allocation failure.
+ */
+lmk_UvRequest* landmark_task_sleep(lmk_Lifetime* lifetime, lmk_Thread* thread, lmk_Task* task, lmk_Context ctx, uint64_t ms);
+
 lmk_UvSignal* lmk_uv_signal_new(lmk_Lifetime* lifetime, lmk_Thread* thread, lmk_Context parentContext);
 lmk_UvRequest* lmk_uv_signal_wait(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, lmk_UvSignal* signalHandle, int signum);
 int lmk_uv_signal_stop(lmk_UvSignal* signalHandle);

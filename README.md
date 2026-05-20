@@ -4,6 +4,7 @@
 - [Overview](#overview)
 - [Architecture Relationship](#architecture-relationship)
 - [Scheduling Rules](#scheduling-rules)
+- [Async Concurrency Model — Non-Blocking Timers](#async-concurrency-model--non-blocking-timers)
 - [Lifetime Guardrails](#lifetime-guardrails)
 - [Hierarchical Memory Safety & Runtime Reflection](#hierarchical-memory-safety--runtime-reflection)
 - [Core Runtime APIs](#core-runtime-apis)
@@ -60,6 +61,58 @@ To prevent this **premature loop drain**:
 - `__lmk_runtime_on_wake` calls `uv_unref(&runtime->wake)` on spurious wakes where `schedulerActive` is already false.
 
 **Do not remove these `uv_ref`/`uv_unref` calls** without understanding this invariant: any code path that enqueues a task continuation and immediately closes an I/O handle relies on the Queue Wake Lock to keep the loop alive until the continuation executes.
+
+## Async Concurrency Model — Non-Blocking Timers
+
+The Landmark runtime implements a **cooperative, single-threaded concurrency model** built on top of libuv's event loop.  Tasks never block the thread; instead, they *yield* control back to the event loop whenever they wait for I/O, a timer, or any other external event.
+
+### How yielding works
+
+1. A task callback calls `landmark_task_sleep(lifetime, thread, task, ctx, 300)`.
+2. Under the hood, this arms a `uv_timer_t` via `uv_timer_start` and returns a `lmk_UvRequest*`.
+3. The task sets `task->state = lmk_TaskBlocked` and returns — the scheduler puts the task aside.
+4. libuv's `uv_run` blocks in the kernel (epoll/kqueue/IOCP), monitoring all active handles.
+5. When the timer expires, libuv calls `__lmk_uv_on_timer`, which calls `__lmk_uv_request_finish` to re-enqueue the task and resumes it on the next scheduler tick.
+6. The task callback runs again, sees the request is complete, does its work, and calls `lmk_task_complete`.
+
+### Out-of-order proof
+
+The example at `examples/non_blocking_timers/` spawns three tasks with different sleep durations:
+
+| Task | Sleep | Expected completion |
+|------|-------|---------------------|
+| A    | 300ms | 2nd                 |
+| B    | 100ms | **1st**             |
+| C    | 500ms | 3rd                 |
+
+Because none of the tasks block the event loop, all three timers are armed nearly simultaneously.  libuv tracks them in its internal min-heap and fires them in expiry order.  The output order **B → A → C** proves that all three code paths execute concurrently on a single thread without any mutual interference:
+
+```
+[T…ms] Task A — sleeping.
+[T…ms] Task B — sleeping.
+[T…ms] Task C — sleeping.
+[T…ms] Task B — DONE (slept 100ms)
+[T…ms] Task A — DONE (slept 300ms)
+[T…ms] Task C — DONE (slept 500ms)
+```
+
+### Contrast with threaded concurrency
+
+In a traditional threaded model, `sleep(3)` blocks the OS thread.  Three threads sleeping concurrently consume three kernel threads even while they do no useful work.  In the Landmark/libuv model, three sleeping tasks consume **zero CPU** — the event loop polls the kernel's timerfd, and the OS wakes the single thread only when a timer expires.
+
+### The `landmark_task_sleep` API
+
+```c
+lmk_UvRequest* landmark_task_sleep(
+    lmk_Lifetime* lifetime,   // arena lifetime for timer + request
+    lmk_Thread*   thread,     // thread driving the event loop
+    lmk_Task*     task,       // task to wake when timer expires
+    lmk_Context   ctx,        // execution context (static + local lifetimes)
+    uint64_t      ms          // timeout in milliseconds (one-shot)
+);
+```
+
+This convenience wrapper combines `lmk_uv_timer_new` and `lmk_uv_timer_wait` into a single call.  The exact same pattern applies to any async I/O (console, TCP, UDP, DNS, filesystem) — every high-level operation follows the **arm → yield → resume → complete** lifecycle.
 
 ## Lifetime Guardrails
 - Request structs and I/O buffers are allocated through `lmk_chunk_alloc(...)`, so they remain arena-backed.
@@ -472,9 +525,10 @@ lmk_UvRequest* sendReq = lmk_udp_send_to_async(
 The `examples/` directory contains complete, compilable projects:
 
 | Directory | Demonstrates |
-|---|---|
+|---|---|---|
 | `examples/console_streaming/` | Fire-and-forget stdout, async stdin read + echo |
 | `examples/dns_resolution/` | Async hostname → IPv4/IPv6 resolution |
+| `examples/non_blocking_timers/` | **Non-blocking async concurrency: three timers sleeping 300/100/500ms, completing out of order** |
 | `examples/tcp_echo_server/` | Multi-client async TCP echo server |
 | `examples/udp_echo_server/` | Single-socket async UDP echo server with local-lifetime receive buffers |
 
@@ -484,8 +538,9 @@ meson setup build
 meson compile -C build
 ./build/example_console_streaming
 ./build/example_dns_resolution
-./build/example_tcp_echo_server   # listens on :9000
-./build/example_udp_echo_server   # listens on :9001
+./build/example_non_blocking_timers  # out-of-sync timer demo
+./build/example_tcp_echo_server      # listens on :9000
+./build/example_udp_echo_server      # listens on :9001
 ```
 
 ### Pick the least busy pinned thread

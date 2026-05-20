@@ -302,12 +302,30 @@ static void __lmk_uv_on_fs(uv_fs_t* req) {
 }
 
 static void __lmk_uv_on_timer(uv_timer_t* handle) {
-    lmk_UvHandleBase* base = (lmk_UvHandleBase*)handle->data;
+    lmk_UvHandleBase* base = handle->data;
     if (is_undefined(base) || is_undefined(base->pendingEvent)) {
         return;
     }
     uv_timer_stop(handle);
     __lmk_uv_request_finish(base->pendingEvent, 0, 1);
+
+    /*
+     * Release the lifetime pins held by the timer handle itself and
+     * schedule close.  The handle is no longer active (stopped above)
+     * so the pin is no longer needed; we unpin synchronously here rather
+     * than waiting for the async close callback so that the owning lifetime
+     * can be freed when the task completes, preventing the "pinned lifetime"
+     * panic during runtime shutdown.
+     *
+     * For one-shot timers (repeat = 0, which is the common case) the
+     * handle has already served its purpose.  Callers that need a
+     * repeating timer should re-arm from the task callback.
+     */
+    __lmk_uv_unpin_context(base->lifetime,
+                           base->staticLifetime,
+                           base->localLifetime,
+                           base->objectLifetime);
+    uv_close((uv_handle_t*)handle, null);
 }
 
 static void __lmk_uv_on_signal(uv_signal_t* handle, int signum) {
@@ -780,8 +798,16 @@ int lmk_uv_timer_stop(lmk_UvTimer* timer) {
     return uv_timer_stop(&timer->handle);
 }
 
+lmk_UvRequest* landmark_task_sleep(lmk_Lifetime* lifetime, lmk_Thread* thread, lmk_Task* task, lmk_Context ctx, uint64_t ms) {
+    lmk_UvTimer* timer = lmk_uv_timer_new(lifetime, thread, ctx);
+    if (is_undefined(timer)) {
+        return null;
+    }
+    return lmk_uv_timer_wait(lifetime, thread->runtime, task, ctx, timer, ms, 0);
+}
+
 lmk_UvSignal* lmk_uv_signal_new(lmk_Lifetime* lifetime, lmk_Thread* thread, lmk_Context parentContext) {
-    lmk_UvSignal* signalHandle = (lmk_UvSignal*)lmk_chunk_alloc(lifetime, sizeof(lmk_UvSignal), lmk_TypeRunnable);
+    lmk_UvSignal* signalHandle = lmk_chunk_alloc(lifetime, sizeof(lmk_UvSignal), lmk_TypeRunnable);
     memset(signalHandle, 0, sizeof(lmk_UvSignal));
     __lmk_uv_handle_init_base(&signalHandle->base, lifetime, thread, parentContext, (uv_handle_t*)&signalHandle->handle);
     if (uv_signal_init(thread->eventLoop, &signalHandle->handle) < 0) {

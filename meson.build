@@ -114,3 +114,13 @@ executable(
     link_with : lmk_rt,
     dependencies : example_deps,
 )
+
+executable(
+    'example_non_blocking_timers',
+    'examples/non_blocking_timers/main.c',
+    c_args : example_args,
+    link_args : example_link_args,
+    include_directories : incdir,
+    link_with : lmk_rt,
+    dependencies : example_deps,
+)

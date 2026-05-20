@@ -15,17 +15,23 @@ lmk_TypeTable* $typeTable = null;
 lmk_Thread* $mainThread = null;
 lmk_Lifetime* __static = null;
 
-static void __lmk_run_main(uv_idle_t* mainFn) {
-    // Save the args pointer before freeing the idle handle so we don't
-    // access mainFn->data after it has been logically deallocated.
-    char** args = mainFn->data;
-
-    // We only want to call this once.
-    uv_idle_stop(mainFn);
-    __lmk_chunk_dealloc(mainFn);
-
-    //? Initialize the environment.
-    lmk_main(__lmk_env_init(args));
+/**
+ * Task callback that wraps the user's lmk_main entry point.
+ *
+ * This is the bridge between the Landmark task scheduler and the compiled
+ * user code.  The C main() enqueues this as the very first Task Control Block
+ * (TCB); the cooperative scheduler pops it on the first tick and calls
+ * lmk_main.  When lmk_main returns, the task is marked complete and the
+ * scheduler continues serving any tasks that lmk_main spawned.
+ *
+ * Unified Signature conformance:
+ *   void(*)(lmk_Task* task, void* data)
+ *   where data = lmk_Environment* allocated in the static lifetime.
+ */
+static void __lmk_run_main_as_task(lmk_Task* task, void* data) {
+    lmk_Environment* env = data;
+    lmk_main(env);
+    lmk_task_complete(task);
 }
 
 /**
@@ -49,13 +55,34 @@ int main(int argc, char** args) {
     lmk_task_pool_init(2048);
     lmk_thread_setup($mainThread);
 
-    // Run the program entry point.
-    uv_idle_t* mainFn = __lmk_chunk_alloc(sizeof(uv_idle_t));
-    mainFn->data = args;
-    uv_idle_init($mainThread->eventLoop, mainFn);
-    uv_idle_start(mainFn, &__lmk_run_main);
+    // ---------------------------------------------------------------
+    // BOOTSTRAP: Wrap lmk_main in a Task Control Block and enqueue it.
+    //
+    // The C `main` must NOT call lmk_main directly — it must be
+    // scheduled through the cooperative task scheduler so that it
+    // participates in the same yield/resume lifecycle as every other
+    // async task in the system.
+    //
+    // 1. Allocate the lmk_Environment (pinned to the static lifetime).
+    // 2. Spawn a task whose callback invokes lmk_main.
+    // 3. Call uv_run — the scheduler dequeues the task on the first
+    //    tick and the user code begins executing asynchronously.
+    //
+    // This guarantees that lmk_main runs inside the event loop, can
+    // spawn child tasks, and properly yields control back to libuv
+    // through the standard task suspension mechanism.
+    // ---------------------------------------------------------------
+    lmk_Environment* env = __lmk_env_init(args);
+    lmk_task_spawn(
+        $mainThread->runtime,
+        __lmk_run_main_as_task,
+        env,
+        __static,   /* localLifetime  — static, lives forever */
+        null        /* objectLifetime — none                   */
+    );
 
-    // Next, we would ideally want to parse all the arguments here.
+    // Delegate control to the libuv event loop.  uv_run blocks until
+    // all handles are closed and the Queue Wake Lock is released.
     int result = uv_run($mainThread->eventLoop, UV_RUN_DEFAULT);
     __lmk_runtime_invoke_on_exit($mainThread, result);
 
