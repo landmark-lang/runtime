@@ -147,9 +147,10 @@ static void echo_task_cb(lmk_Task *task, void *raw) {
 typedef struct {
     lmk_Environment *env;
     lmk_Lifetime *serverLifetime;
-    lmk_Lifetime *pendingClientLifetime;
     lmk_UvTcp *server;
     lmk_UvTcp *pendingClient;
+    lmk_Lifetime *pendingClientLifetime; /* lifetime for pendingClient */
+
     lmk_UvRequest *acceptReq;
 } AcceptLoopData;
 
@@ -166,25 +167,34 @@ static void accept_loop_task_cb(lmk_Task *task, void *raw) {
         lmk_uv_request_is_complete(d->acceptReq)) {
         int status = lmk_uv_request_status(d->acceptReq);
         if (status < 0) {
-            if (is_not_undefined(d->pendingClientLifetime)) {
-                lmk_lifetime_dealloc(d->pendingClientLifetime);
-                d->pendingClientLifetime = null;
-            }
             lmk_console_eprint(d->env->thread, "Accept error: ", 14);
             lmk_console_eprint(d->env->thread,
                                uv_err_name(status), strlen(uv_err_name(status)));
             lmk_console_eprint(d->env->thread, "\n", 1);
+
+            /* Accept failed — free the speculatively-created client lifetime. */
+            if (is_not_undefined(d->pendingClientLifetime)) {
+                lmk_lifetime_dealloc(d->pendingClientLifetime);
+                d->pendingClientLifetime = null;
+            }
         } else {
             lmk_console_println(d->env->thread,
                                 "New client connected!", 20);
 
             /*
-             * Each client gets its own arena lifetime so that all per-client
-             * allocations (IoBuffer, request structs, the lmk_UvTcp client
-             * handle) are freed together when the connection closes.
+             * The client handle was already allocated in
+             * pendingClientLifetime before to accept.  No
+             * lmk_lifetime_move is required — the handle lives
+             * in the correct lifetime from birth.
              *
-             * This is equivalent to allocating with malloc per-connection and
-             * calling free on each piece individually — but safer and faster.
+             * pendingClientLifetime owns:
+             *   - the lmk_UvTcp client handle    (allocated by lmk_tcp_new)
+             *   - the EchoClientData             (allocated below)
+             *   - the IoBuffer                   (lmk_io_buffer_new)
+             *   - all read/write request structs (allocated by the echo task)
+             *
+             * All are freed in bulk when echo_task_cb calls
+             * lmk_lifetime_dealloc(clientLifetime) at disconnect.
              */
             lmk_Lifetime *clientLifetime = d->pendingClientLifetime;
             d->pendingClientLifetime = null;
@@ -204,11 +214,20 @@ static void accept_loop_task_cb(lmk_Task *task, void *raw) {
         }
 
         d->acceptReq = null;
-        d->pendingClient = null;
     }
 
     /* ----------------------------------------------------------------
-     * Allocate a fresh client handle and wait for the next connection.
+     * Create a new per-client lifetime and allocate the client handle
+     * inside it BEFORE they accept.  This ensures the lmk_UvTcp lives
+     * directly in the correct lifetime from birth, eliminating any
+     * need for lmk_lifetime_move (which is incompatible with the arena
+     * allocator — every lmk_Lifetime created by lmk_lifetime_newClass
+     * has its own arena and individual chunks cannot be relocated
+     * between them).
+     *
+     * If the accept fails (unlikely on a listening socket that woke
+     * the connection callback) the lifetime is freed in the error
+     * handler above.
      *
      * lmk_tcp_accept_async internally calls uv_listen on `server` (if
      * not already started) and registers a connection callback.  When a
@@ -219,11 +238,9 @@ static void accept_loop_task_cb(lmk_Task *task, void *raw) {
      *   uv_listen(server, BACKLOG, connection_cb);
      *   // inside connection_cb: uv_accept(server, client); start reads.
      * ---------------------------------------------------------------- */
-    d->pendingClientLifetime = lmk_lifetime_newClass(d->env->thread,
-                                                     lmk_LifetimeObject,
-                                                     __static);
+    d->pendingClientLifetime = lmk_lifetime_newClass(d->env->thread,lmk_LifetimeObject, __static);
     d->pendingClient = lmk_tcp_new(d->pendingClientLifetime, d->env->thread, ctx);
-    d->acceptReq = lmk_tcp_accept_async(d->serverLifetime, d->env->thread, ctx, task, d->server, d->pendingClient, BACKLOG);
+    d->acceptReq = lmk_tcp_accept_async(d->serverLifetime, d->env->thread, ctx, task,d->server, d->pendingClient, BACKLOG);
     task->state = lmk_TaskBlocked;
 }
 
@@ -286,9 +303,9 @@ void lmk_main(lmk_Environment *env) {
     AcceptLoopData *ald = lmk_chunk_alloc(serverLifetime, sizeof(AcceptLoopData), lmk_TypeRunnable);
     ald->env = env;
     ald->serverLifetime = serverLifetime;
-    ald->pendingClientLifetime = null;
     ald->server = server;
     ald->pendingClient = null;
+    ald->pendingClientLifetime = null;
     ald->acceptReq = null;
 
     lmk_task_spawn(env->thread->runtime,accept_loop_task_cb, ald,serverLifetime, null);

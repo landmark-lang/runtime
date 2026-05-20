@@ -901,7 +901,6 @@ void lmk_lifetime_group(lmk_Lifetime* lifetime, lmk_Lifetime* other);
 void lmk_lifetime_dealloc(lmk_Lifetime* lifetime);
 void lmk_lifetime_append(lmk_Lifetime* lifetime, void* address);
 void lmk_lifetime_remove(lmk_Lifetime* lifetime, void* address);
-void lmk_lifetime_move(lmk_Lifetime* destination, void* address);
 lmk_Lifetime* lmk_lifetime_root(lmk_Lifetime* lifetime);
 void lmk_lifetime_pin(lmk_Lifetime* lifetime);
 void lmk_lifetime_unpin(lmk_Lifetime* lifetime);

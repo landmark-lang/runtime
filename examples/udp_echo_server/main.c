@@ -60,7 +60,7 @@ typedef struct {
 } UdpLoopData;
 
 static void udp_echo_task_cb(lmk_Task* task, void* raw) {
-    UdpLoopData* d = (UdpLoopData*)raw;
+    UdpLoopData* d = raw;
 
     lmk_Context ctx = {0};
     ctx.staticLifetime = __static;

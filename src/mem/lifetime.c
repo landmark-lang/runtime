@@ -196,8 +196,6 @@ lmk_Lifetime* lmk_lifetime_newClass(lmk_Thread* thread, lmk_LifetimeClass klass,
     lifetime->rangeCount = 0;
     lifetime->rangeCapacity = 0;
 
-    __lmk_lifetime_registry_register(lifetime);
-
     // Return this one.
     return lifetime;
 }
@@ -273,7 +271,6 @@ void lmk_lifetime_dealloc(lmk_Lifetime* lifetime) {
     }
 
     atomic_store_explicit(&lifetime->alive, false, memory_order_release);
-    __lmk_lifetime_registry_unregister(lifetime);
 
     //? If this was not configured to use arena allocation.
     if (is_undefined(lifetime->arena)) {
@@ -347,8 +344,6 @@ void lmk_lifetime_append(lmk_Lifetime* lifetime, void* address) {
 
     //? Just do this.
     chunk->lifetime = lifetime;
-    chunk->next = null;
-    chunk->previous = null;
 
     //? If this is the first item in the list.
     if (is_undefined(lifetime->head)) {
@@ -366,9 +361,6 @@ void lmk_lifetime_append(lmk_Lifetime* lifetime, void* address) {
     // Do the general things.
     lifetime->size += chunk->$size;
     lifetime->length += 1;
-    __lmk_lifetime_ledger_insert(lifetime,
-                                 (uintptr_t)lmk_chunk_data(chunk),
-                                 (uintptr_t)lmk_chunk_data(chunk) + chunk->$size);
 }
 
 void lmk_lifetime_remove(lmk_Lifetime* lifetime, void* address) {
@@ -389,10 +381,6 @@ void lmk_lifetime_remove(lmk_Lifetime* lifetime, void* address) {
     if (chunk->lifetime != lifetime) {
         lmk_runtime_panic(lifetime->thread, __lmk_string_new("Unable to remove a reference from a lifetime which does not own it.", 67, false));
     }
-
-    __lmk_lifetime_ledger_remove(lifetime,
-                                 (uintptr_t)lmk_chunk_data(chunk),
-                                 (uintptr_t)lmk_chunk_data(chunk) + chunk->$size);
 
     //? While this is fine.
     lifetime->size -= chunk->$size;
@@ -430,10 +418,6 @@ void lmk_lifetime_move(lmk_Lifetime* destination, void* address) {
     lmk_Chunk* chunk = lmk_alloc_getChunk(address);
     lmk_Lifetime* lifetime = chunk->lifetime;
 
-    __lmk_lifetime_ledger_remove(lifetime,
-                                 (uintptr_t)lmk_chunk_data(chunk),
-                                 (uintptr_t)lmk_chunk_data(chunk) + chunk->$size);
-
     // Deallocate this one.
     lifetime->size -= chunk->$size;
     lifetime->length -= 1;
@@ -450,9 +434,6 @@ void lmk_lifetime_move(lmk_Lifetime* destination, void* address) {
     } else {
         lifetime->tail = chunk->previous;
     }
-
-    chunk->next = null;
-    chunk->previous = null;
 
     //? Now, append it to destination...
     if (is_undefined(destination->head)) {
@@ -471,9 +452,6 @@ void lmk_lifetime_move(lmk_Lifetime* destination, void* address) {
     destination->size += chunk->$size;
     destination->length += 1;
     chunk->lifetime = destination;
-    __lmk_lifetime_ledger_insert(destination,
-                                 (uintptr_t)lmk_chunk_data(chunk),
-                                 (uintptr_t)lmk_chunk_data(chunk) + chunk->$size);
 }
 
 lmk_Chunk* lmk_mem_alloc(size_t size, int type) {
