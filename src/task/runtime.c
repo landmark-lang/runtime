@@ -659,7 +659,7 @@ int lmk_runtime_offload(lmk_Runtime* runtime, lmk_Task* task, lmk_OffloadWork wo
         return UV_EINVAL;
     }
 
-    lmk_OffloadRequest* request = (lmk_OffloadRequest*)lmk_libc_malloc(sizeof(lmk_OffloadRequest));
+    lmk_OffloadRequest* request = lmk_libc_malloc(sizeof(lmk_OffloadRequest));
     if (is_undefined(request)) {
         return UV_ENOMEM;
     }
@@ -730,7 +730,7 @@ uint8_t lmk_completer_poll(lmk_Completer* completer, lmk_Task* task) {
 }
 
 lmk_Task* lmk_task_spawn_completer(lmk_Runtime* runtime, lmk_Completer* completer, void* data, lmk_Lifetime* localLifetime, lmk_Lifetime* objectLifetime) {
-    lmk_CompleterTaskData* payload = (lmk_CompleterTaskData*)lmk_chunk_alloc(__static, sizeof(lmk_CompleterTaskData), lmk_TypeRunnable);
+    lmk_CompleterTaskData* payload = lmk_chunk_alloc(__static, sizeof(lmk_CompleterTaskData), lmk_TypeRunnable);
     payload->completer = completer;
     payload->userData = data;
     return lmk_task_spawn(runtime, __lmk_completer_task_callback, payload, localLifetime, objectLifetime);
@@ -742,7 +742,7 @@ lmk_FrameCapture* lmk_frame_capture(lmk_Lifetime* lifetime, size_t count, ...) {
         lmk_runtime_panic($mainThread, __lmk_string_new("Frame capture allocation overflow detected.", 43, false));
     }
 
-    lmk_FrameCapture* capture = (lmk_FrameCapture*)lmk_chunk_alloc(lifetime, sizeof(lmk_FrameCapture), lmk_TypeAny);
+    lmk_FrameCapture* capture = lmk_chunk_alloc(lifetime, sizeof(lmk_FrameCapture), lmk_TypeAny);
     capture->count = count;
     capture->values = (void**)lmk_chunk_alloc(lifetime, valuesSize, lmk_TypeAny);
 

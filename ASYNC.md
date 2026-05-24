@@ -1,0 +1,65 @@
+# Libuv Task Execution Architecture
+
+This document provides a comprehensive breakdown of all tasks processed by `libuv` and the specific thread(s) utilized
+for their execution.
+
+`libuv` relies on two primary mechanisms for handling asynchronous tasks: **OS-native asynchronous I/O** (which executes
+entirely on the Main Event Loop Thread with zero extra thread overhead) and an **internal Worker Thread Pool** (used to
+offload blocking or heavy computations).
+
+---
+
+## Complete Task and Thread Allocation Table
+
+| Task Category        | Specific Operation / Handle                    | Main Event Loop Thread |  Worker Thread Pool   |
+|:---------------------|:-----------------------------------------------|:----------------------:|:---------------------:|
+| **Network I/O**      | TCP Sockets (`uv_tcp_t`)                       |         **X**          |                       |
+|                      | UDP Sockets (`uv_udp_t`)                       |         **X**          |                       |
+|                      | HTTP / WebSocket Connections                   |         **X**          |                       |
+| **Timers & Signals** | `setTimeout` / `setInterval` (`uv_timer_t`)    |         **X**          |                       |
+|                      | OS Signals (`uv_signal_t` e.g., `SIGINT`)      |         **X**          |                       |
+| **Inter-Process**    | Child Processes (`uv_process_t`)               |         **X**          |                       |
+|                      | Named Pipes / IPC (`uv_pipe_t`)                |         **X**          |                       |
+| **Terminal (TTY)**   | TTY Read / Write (UNIX)                        |         **X**          |                       |
+|                      | TTY Read / Write (Windows)                     |                        |  **X** *(Emulated)*   |
+| **File System**      | File operations (Read, Write, Open, Close)     |                        |         **X**         |
+|                      | Native File Watcher (`uv_fs_event_t`)          |         **X**          |                       |
+|                      | Poll File Watcher (`uv_fs_poll_t`)             |                        | **X** *(Runs `stat`)* |
+| **DNS Resolution**   | `uv_getaddrinfo` / `uv_getnameinfo`            |                        |         **X**         |
+|                      | Asynchronous DNS (via `c-ares`)                |         **X**          |                       |
+| **CPU / Heavy Math** | Cryptography (e.g., `crypto.pbkdf2`, `scrypt`) |                        |         **X**         |
+|                      | Compression / Decompression (e.g., `zlib`)     |                        |         **X**         |
+| **User Custom**      | Custom C++ Addon tasks (`uv_queue_work`)       |                        |         **X**         |
+
+---
+
+## Key Execution Mechanics
+
+### 1. Main Event Loop Thread
+
+The core engine of `libuv`. It uses OS-native asynchronous multiplexing interfaces—such as `epoll` (Linux), `kqueue` (
+macOS/BSD), or Windows IOCP ports—to monitor handles. When the operating system signals that a socket has incoming data
+or a timer fires, the main thread executes the associated JavaScript or C++ callback directly.
+
+### 2. Internal Worker Thread Pool
+
+If a task has no non-blocking native OS equivalent (like standard file system I/O) or requires high CPU processing (like
+cryptography), `libuv` pushes the work onto its internal queue.
+
+* **Default Pool Size:** 4 worker threads.
+* **Maximum Pool Size:** 1,024 worker threads.
+* **Configuration:** Can be changed before application startup using the `Environment.setThreadPoolSize()` function in
+  Landmark or the `UV_THREADPOOL_SIZE` environment variable (e.g., `UV_THREADPOOL_SIZE=64 ./my-lmk-app`).
+
+---
+
+## Critical Performance Reminders
+
+* **Event Loop Blocking:** While file operations and DNS queries are offloaded to background threads to keep your
+  application responsive, any long-running synchronous calculation written directly in your main program (e.g., a
+  massive
+  `for` loop or parsing a multi-gigabyte file) will freeze the Main Event Loop Thread, completely stalling
+  network throughput and timers.
+* **Thread Pool Starvation:** Because the thread pool defaults to 4 threads, performing 5 concurrent file reads or 5
+  crypto operations simultaneously means the 5th task must wait in a queue until one of the first 4 finishes. Scale
+  `UV_THREADPOOL_SIZE` accordingly for I/O-heavy workloads.
