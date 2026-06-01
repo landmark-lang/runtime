@@ -112,6 +112,27 @@ lmk_UvRequest* landmark_task_sleep(
 
 This convenience wrapper combines `lmk_uv_timer_new` and `lmk_uv_timer_wait` into a single call.  The exact same pattern applies to any async I/O (console, TCP, UDP, DNS, filesystem) — every high-level operation follows the **arm → yield → resume → complete** lifecycle.
 
+### Ergonomic task-scope wrappers
+
+To reduce repeated `lifetime + thread + context + task` arguments, high-level APIs now accept `lmk_TaskScope` wrappers:
+
+```c
+lmk_TaskScope scope = lmk_task_scope(localLifetime, thread, ctx, task);
+
+// Timer
+landmark_task_sleep_scope(scope, 300);
+
+// TCP / UDP
+lmk_tcp_connect(scope, tcp, "127.0.0.1", 8080);
+lmk_udp_send(scope, udp, buffer, "127.0.0.1", 9999);
+
+// Filesystem / DNS
+lmk_fs_open_task(scope, "/tmp/app.log", O_RDONLY, 0);
+lmk_dns_resolve_task(scope, "example.com", "80", null);
+```
+
+Reflection also provides null-terminated string helpers (`lmk_reflect_get_property_str`, `lmk_reflect_get_method_str`, `lmk_reflect_invoke_method_str`) so callers no longer need to manually pass `strlen(...)` for common lookups.
+
 ## Lifetime Guardrails
 - Request structs and I/O buffers are allocated through `lmk_chunk_alloc(...)`, so they remain arena-backed.
 - `lmk_UvHandleBase` pins its owning lifetime plus the context lifetimes until `lmk_uv_handle_close(...)` finishes.

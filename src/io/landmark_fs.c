@@ -25,6 +25,13 @@ lmk_UvRequest* lmk_fs_open(lmk_Lifetime* lifetime,
                             thread->eventLoop, path, flags, mode);
 }
 
+lmk_UvRequest* lmk_fs_open_task(lmk_TaskScope scope,
+                                const char* path,
+                                int flags,
+                                int mode) {
+    return lmk_fs_open(scope.lifetime, scope.thread, scope.context, scope.task, path, flags, mode);
+}
+
 lmk_UvRequest* lmk_fs_close(lmk_Lifetime* lifetime,
                                lmk_Thread*   thread,
                                lmk_Context   ctx,
@@ -32,6 +39,10 @@ lmk_UvRequest* lmk_fs_close(lmk_Lifetime* lifetime,
                                uv_file       fd) {
     return lmk_uv_fs_close(lifetime, thread->runtime, task, ctx,
                              thread->eventLoop, fd);
+}
+
+lmk_UvRequest* lmk_fs_close_task(lmk_TaskScope scope, uv_file fd) {
+    return lmk_fs_close(scope.lifetime, scope.thread, scope.context, scope.task, fd);
 }
 
 lmk_UvRequest* lmk_fs_read(lmk_Lifetime* lifetime,
@@ -45,6 +56,13 @@ lmk_UvRequest* lmk_fs_read(lmk_Lifetime* lifetime,
                             thread->eventLoop, fd, buffer, offset);
 }
 
+lmk_UvRequest* lmk_fs_read_task(lmk_TaskScope scope,
+                                uv_file fd,
+                                lmk_IoBuffer* buffer,
+                                int64_t offset) {
+    return lmk_fs_read(scope.lifetime, scope.thread, scope.context, scope.task, fd, buffer, offset);
+}
+
 lmk_UvRequest* lmk_fs_write(lmk_Lifetime* lifetime,
                                lmk_Thread*   thread,
                                lmk_Context   ctx,
@@ -56,6 +74,13 @@ lmk_UvRequest* lmk_fs_write(lmk_Lifetime* lifetime,
                              thread->eventLoop, fd, buffer, offset);
 }
 
+lmk_UvRequest* lmk_fs_write_task(lmk_TaskScope scope,
+                                uv_file fd,
+                                lmk_IoBuffer* buffer,
+                                int64_t offset) {
+    return lmk_fs_write(scope.lifetime, scope.thread, scope.context, scope.task, fd, buffer, offset);
+}
+
 lmk_UvRequest* lmk_fs_stat(lmk_Lifetime* lifetime,
                               lmk_Thread*   thread,
                               lmk_Context   ctx,
@@ -63,6 +88,10 @@ lmk_UvRequest* lmk_fs_stat(lmk_Lifetime* lifetime,
                               const char*   path) {
     return lmk_uv_fs_stat(lifetime, thread->runtime, task, ctx,
                             thread->eventLoop, path);
+}
+
+lmk_UvRequest* lmk_fs_stat_task(lmk_TaskScope scope, const char* path) {
+    return lmk_fs_stat(scope.lifetime, scope.thread, scope.context, scope.task, path);
 }
 
 lmk_UvRequest* lmk_fs_scandir(lmk_Lifetime* lifetime,
@@ -73,6 +102,12 @@ lmk_UvRequest* lmk_fs_scandir(lmk_Lifetime* lifetime,
                                  int           flags) {
     return lmk_uv_fs_scandir(lifetime, thread->runtime, task, ctx,
                                thread->eventLoop, path, flags);
+}
+
+lmk_UvRequest* lmk_fs_scandir_task(lmk_TaskScope scope,
+                                   const char* path,
+                                   int flags) {
+    return lmk_fs_scandir(scope.lifetime, scope.thread, scope.context, scope.task, path, flags);
 }
 
 lmk_UvRequest* lmk_fs_watch(lmk_Lifetime* lifetime,
@@ -95,4 +130,10 @@ lmk_UvRequest* lmk_fs_watch(lmk_Lifetime* lifetime,
         lmk_uv_fs_event_new(lifetime, thread, ctx);
     return lmk_uv_fs_event_wait(lifetime, thread->runtime, task, ctx,
                                   watcher, path, flags);
+}
+
+lmk_UvRequest* lmk_fs_watch_task(lmk_TaskScope scope,
+                                 const char* path,
+                                 unsigned int flags) {
+    return lmk_fs_watch(scope.lifetime, scope.thread, scope.context, scope.task, path, flags);
 }

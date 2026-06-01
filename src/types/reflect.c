@@ -355,11 +355,25 @@ const lmk_ReflectProperty* lmk_reflect_get_property(const lmk_Type* type, const 
     return __lmk_reflect_find_property(type, name, nameLen);
 }
 
+const lmk_ReflectProperty* lmk_reflect_get_property_str(const lmk_Type* type, const char* name) {
+    if (is_undefined(name)) {
+        return null;
+    }
+    return lmk_reflect_get_property(type, name, strlen(name));
+}
+
 const lmk_ReflectMethod* lmk_reflect_get_method(const lmk_Type* type, const char* name, size_t nameLen) {
     const lmk_Type* resolved = __lmk_reflect_resolve_type(type);
     if (is_undefined(resolved) || is_undefined(name) || nameLen == 0 ||
         is_undefined(resolved->methods) || resolved->methodCount == 0) {
         return null;
+    }
+
+    const lmk_ReflectMethod* lmk_reflect_get_method_str(const lmk_Type* type, const char* name) {
+        if (is_undefined(name)) {
+            return null;
+        }
+        return lmk_reflect_get_method(type, name, strlen(name));
     }
 
     for (size_t i = 0; i < resolved->methodCount; i++) {
@@ -560,4 +574,20 @@ void* lmk_reflect_invoke_method(void* instance,
         }
         return null;
     }
+}
+
+void* lmk_reflect_invoke_method_str(void* instance,
+                                    const char* methodName,
+                                    lmk_Context parentContext,
+                                    size_t argCount,
+                                    void** args,
+                                    int* outStatus) {
+    if (is_undefined(methodName)) {
+        if (is_not_undefined(outStatus)) {
+            *outStatus = UV_EINVAL;
+        }
+        return null;
+    }
+
+    return lmk_reflect_invoke_method(instance, methodName, strlen(methodName), parentContext, argCount, args, outStatus);
 }

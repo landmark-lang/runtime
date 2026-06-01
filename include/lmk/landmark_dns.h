@@ -61,6 +61,10 @@ lmk_UvRequest* lmk_dns_resolve(lmk_Lifetime*          lifetime,
                                  const char*            hostname,
                                  const char*            service,
                                  const struct addrinfo* hints);
+lmk_UvRequest* lmk_dns_resolve_task(lmk_TaskScope scope,
+                                   const char* hostname,
+                                   const char* service,
+                                   const struct addrinfo* hints);
 
 /* -------------------------------------------------------------------------
  * Reverse resolution
@@ -88,6 +92,9 @@ lmk_UvRequest* lmk_dns_reverse(lmk_Lifetime*        lifetime,
                                  lmk_Task*            task,
                                  const struct sockaddr* address,
                                  int                  flags);
+lmk_UvRequest* lmk_dns_reverse_task(lmk_TaskScope scope,
+                                   const struct sockaddr* address,
+                                   int flags);
 
 /* -------------------------------------------------------------------------
  * Result helpers
@@ -133,5 +140,14 @@ int lmk_dns_first_ipv4(const struct addrinfo* result,
 int lmk_dns_first_ipv6(const struct addrinfo* result,
                          char*                  out_buf,
                          size_t                 out_len);
+
+/**
+ * Find the first resolved IP address as text, honoring @p preferred_family when possible.
+ * If @p preferred_family is AF_UNSPEC, IPv4 is attempted first then IPv6.
+ */
+int lmk_dns_first_address(const struct addrinfo* result,
+                         char* out_buf,
+                         size_t out_len,
+                         int preferred_family);
 
 #endif /* LMK_LANDMARK_DNS_H */

@@ -540,6 +540,29 @@ typedef struct __lmk_Context {
 } lmk_Context;
 
 /**
+ * Compact async call scope used by ergonomic high-level wrappers.
+ */
+typedef struct __lmk_TaskScope {
+    lmk_Lifetime* lifetime;
+    lmk_Thread* thread;
+    lmk_Context context;
+    lmk_Task* task;
+} lmk_TaskScope;
+
+inline static lmk_TaskScope lmk_task_scope(lmk_Lifetime* lifetime,
+                                           lmk_Thread* thread,
+                                           lmk_Context context,
+                                           lmk_Task* task) {
+    lmk_TaskScope scope = {
+        .lifetime = lifetime,
+        .thread = thread,
+        .context = context,
+        .task = task
+    };
+    return scope;
+}
+
+/**
  * A structure that represents the stack of any given thread.
  */
 typedef struct __lmk_Stack {
@@ -1035,6 +1058,8 @@ size_t lmk_reflect_get_properties(const lmk_Type* type, const lmk_ReflectPropert
 size_t lmk_reflect_get_methods(const lmk_Type* type, const lmk_ReflectMethod** outMethods);
 const lmk_ReflectProperty* lmk_reflect_get_property(const lmk_Type* type, const char* name, size_t nameLen);
 const lmk_ReflectMethod* lmk_reflect_get_method(const lmk_Type* type, const char* name, size_t nameLen);
+const lmk_ReflectProperty* lmk_reflect_get_property_str(const lmk_Type* type, const char* name);
+const lmk_ReflectMethod* lmk_reflect_get_method_str(const lmk_Type* type, const char* name);
 
 const lmk_Annotation* lmk_reflect_get_property_annotation(const lmk_ReflectProperty* property,
                                                           const char* name,
@@ -1065,6 +1090,12 @@ void* lmk_reflect_invoke_method(void* instance,
                                 size_t argCount,
                                 void** args,
                                 int* outStatus);
+void* lmk_reflect_invoke_method_str(void* instance,
+                                    const char* methodName,
+                                    lmk_Context parentContext,
+                                    size_t argCount,
+                                    void** args,
+                                    int* outStatus);
 
 // For managing memory kind of.
 void* lmk_chunk_alloc(lmk_Lifetime* lifetime, size_t size, int type);
@@ -1155,6 +1186,8 @@ void lmk_io_readStdIn(lmk_Thread* isolate, lmk_String* output, lmk_Task* task);
 // Libuv async bridge and I/O wrappers.
 lmk_IoBuffer* lmk_io_buffer_new(lmk_Lifetime* lifetime, size_t capacity);
 void lmk_io_buffer_reset(lmk_IoBuffer* buffer);
+void lmk_io_buffer_prepare_uv(lmk_IoBuffer* buffer);
+int lmk_io_parse_ip_address(const char* ip, int port, struct sockaddr_storage* outAddr);
 lmk_Completer* lmk_uv_request_completer(lmk_Lifetime* lifetime, lmk_UvRequest* request);
 uint8_t lmk_uv_request_poll(lmk_Completer* completer, lmk_Task* task);
 uint8_t lmk_uv_request_is_complete(lmk_UvRequest* request);
@@ -1236,6 +1269,7 @@ int lmk_uv_timer_stop(lmk_UvTimer* timer);
  * @return A fully-initialised lmk_UvRequest, or null on allocation failure.
  */
 lmk_UvRequest* landmark_task_sleep(lmk_Lifetime* lifetime, lmk_Thread* thread, lmk_Task* task, lmk_Context ctx, uint64_t ms);
+lmk_UvRequest* landmark_task_sleep_scope(lmk_TaskScope scope, uint64_t ms);
 
 lmk_UvSignal* lmk_uv_signal_new(lmk_Lifetime* lifetime, lmk_Thread* thread, lmk_Context parentContext);
 lmk_UvRequest* lmk_uv_signal_wait(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, lmk_UvSignal* signalHandle, int signum);

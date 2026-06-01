@@ -26,6 +26,13 @@ lmk_UvRequest* lmk_dns_resolve(lmk_Lifetime*          lifetime,
                                 thread->eventLoop, hostname, service, hints);
 }
 
+lmk_UvRequest* lmk_dns_resolve_task(lmk_TaskScope scope,
+                                   const char* hostname,
+                                   const char* service,
+                                   const struct addrinfo* hints) {
+    return lmk_dns_resolve(scope.lifetime, scope.thread, scope.context, scope.task, hostname, service, hints);
+}
+
 lmk_UvRequest* lmk_dns_reverse(lmk_Lifetime*          lifetime,
                                  lmk_Thread*            thread,
                                  lmk_Context            ctx,
@@ -34,6 +41,12 @@ lmk_UvRequest* lmk_dns_reverse(lmk_Lifetime*          lifetime,
                                  int                    flags) {
     return lmk_uv_getnameinfo(lifetime, thread->runtime, task, ctx,
                                 thread->eventLoop, address, flags);
+}
+
+lmk_UvRequest* lmk_dns_reverse_task(lmk_TaskScope scope,
+                                   const struct sockaddr* address,
+                                   int flags) {
+    return lmk_dns_reverse(scope.lifetime, scope.thread, scope.context, scope.task, address, flags);
 }
 
 void lmk_dns_free_result(struct addrinfo* result) {
@@ -72,4 +85,25 @@ int lmk_dns_first_ipv6(const struct addrinfo* result,
         }
     }
     return UV_ENOENT;
+}
+
+int lmk_dns_first_address(const struct addrinfo* result,
+                          char* out_buf,
+                          size_t out_len,
+                          int preferred_family) {
+    if (preferred_family == AF_INET6) {
+        int status = lmk_dns_first_ipv6(result, out_buf, out_len);
+        return status == 0 ? 0 : lmk_dns_first_ipv4(result, out_buf, out_len);
+    }
+
+    int status = lmk_dns_first_ipv4(result, out_buf, out_len);
+    if (status == 0) {
+        return 0;
+    }
+
+    if (preferred_family == AF_INET || preferred_family == AF_UNSPEC) {
+        return lmk_dns_first_ipv6(result, out_buf, out_len);
+    }
+
+    return UV_EAFNOSUPPORT;
 }

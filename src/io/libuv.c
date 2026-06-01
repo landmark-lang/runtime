@@ -401,6 +401,34 @@ void lmk_io_buffer_reset(lmk_IoBuffer* buffer) {
     buffer->uv = uv_buf_init(buffer->data, (unsigned int)buffer->capacity);
 }
 
+void lmk_io_buffer_prepare_uv(lmk_IoBuffer* buffer) {
+    if (is_undefined(buffer)) {
+        return;
+    }
+
+    size_t length = buffer->length;
+    if (length > buffer->capacity) {
+        length = buffer->capacity;
+    }
+
+    buffer->uv = uv_buf_init(buffer->data, (unsigned int)length);
+}
+
+int lmk_io_parse_ip_address(const char* ip, int port, struct sockaddr_storage* outAddr) {
+    if (is_undefined(ip) || is_undefined(outAddr) || port <= 0 || port > 65535) {
+        return UV_EINVAL;
+    }
+
+    memset(outAddr, 0, sizeof(*outAddr));
+
+    int status = uv_ip4_addr(ip, port, (struct sockaddr_in*)outAddr);
+    if (status == 0) {
+        return 0;
+    }
+
+    return uv_ip6_addr(ip, port, (struct sockaddr_in6*)outAddr);
+}
+
 lmk_Completer* lmk_uv_request_completer(lmk_Lifetime* lifetime, lmk_UvRequest* request) {
     return lmk_completer_new(lifetime, lmk_uv_request_poll, request);
 }
@@ -804,6 +832,10 @@ lmk_UvRequest* landmark_task_sleep(lmk_Lifetime* lifetime, lmk_Thread* thread, l
         return null;
     }
     return lmk_uv_timer_wait(lifetime, thread->runtime, task, ctx, timer, ms, 0);
+}
+
+lmk_UvRequest* landmark_task_sleep_scope(lmk_TaskScope scope, uint64_t ms) {
+    return landmark_task_sleep(scope.lifetime, scope.thread, scope.task, scope.context, ms);
 }
 
 lmk_UvSignal* lmk_uv_signal_new(lmk_Lifetime* lifetime, lmk_Thread* thread, lmk_Context parentContext) {

@@ -37,14 +37,9 @@ int lmk_tcp_listen(lmk_UvTcp *server,
      *   uv_listen((uv_stream_t*)&server->handle, backlog, connection_cb);
      */
     struct sockaddr_storage addr;
-    memset(&addr, 0, sizeof(addr));
-
-    int err = uv_ip4_addr(ip, port, (struct sockaddr_in *) &addr);
+    int err = lmk_io_parse_ip_address(ip, port, &addr);
     if (err != 0) {
-        err = uv_ip6_addr(ip, port, (struct sockaddr_in6 *) &addr);
-        if (err != 0) {
-            return err;
-        }
+        return err;
     }
 
     err = lmk_uv_tcp_bind(server, (const struct sockaddr *) &addr, 0);
@@ -58,6 +53,32 @@ int lmk_tcp_listen(lmk_UvTcp *server,
      * when the user is ready to receive the next connection.
      */
     return uv_listen((uv_stream_t *) &server->handle, backlog, null);
+}
+
+int lmk_tcp_open_listen(lmk_Lifetime* lifetime,
+                        lmk_Thread* thread,
+                        lmk_Context ctx,
+                        lmk_UvTcp** out_server,
+                        const char* ip,
+                        int port,
+                        int backlog) {
+    if (is_undefined(lifetime) || is_undefined(thread) || is_undefined(out_server)) {
+        return UV_EINVAL;
+    }
+
+    *out_server = null;
+    lmk_UvTcp* server = lmk_tcp_new(lifetime, thread, ctx);
+    if (is_undefined(server)) {
+        return UV_ENOMEM;
+    }
+
+    int status = lmk_tcp_listen(server, ip, port, backlog);
+    if (status != 0) {
+        return status;
+    }
+
+    *out_server = server;
+    return 0;
 }
 
 lmk_UvRequest *lmk_tcp_accept_async(lmk_Lifetime *lifetime,
@@ -82,32 +103,35 @@ lmk_UvRequest *lmk_tcp_accept_async(lmk_Lifetime *lifetime,
                              server, client, backlog);
 }
 
-lmk_UvRequest *lmk_tcp_connect_async(lmk_Lifetime *lifetime,
-                                     lmk_Thread *thread,
-                                     lmk_Context ctx,
-                                     lmk_Task *task,
-                                     lmk_UvTcp *tcp,
-                                     const char *ip,
-                                     int port) {
-    struct sockaddr_storage addr;
-    memset(&addr, 0, sizeof(addr));
+lmk_UvRequest* lmk_tcp_accept(lmk_TaskScope scope,
+                              lmk_UvTcp* server,
+                              lmk_UvTcp* client,
+                              int backlog) {
+    return lmk_tcp_accept_async(scope.lifetime, scope.thread, scope.context, scope.task, server, client, backlog);
+}
 
-    int err = uv_ip4_addr(ip, port, (struct sockaddr_in *) &addr);
+lmk_UvRequest *lmk_tcp_connect_async(lmk_Lifetime *lifetime,
+                                    lmk_Thread *thread,
+                                    lmk_Context ctx,
+                                    lmk_Task *task,
+                                    lmk_UvTcp *tcp,
+                                    const char *ip,
+                                    int port) {
+    struct sockaddr_storage addr;
+    int err = lmk_io_parse_ip_address(ip, port, &addr);
     if (err != 0) {
-        err = uv_ip6_addr(ip, port, (struct sockaddr_in6 *) &addr);
-        if (err != 0) {
-            /*
-             * Address parse failed.  Forward the invalid addr to
-             * lmk_uv_tcp_connect which will detect the error from
-             * uv_tcp_connect and return a pre-completed failed request.
-             */
-            return lmk_uv_tcp_connect(lifetime, thread->runtime, task, ctx,
-                                      tcp, (const struct sockaddr *) &addr);
-        }
+        return null;
     }
 
     return lmk_uv_tcp_connect(lifetime, thread->runtime, task, ctx,
                               tcp, (const struct sockaddr *) &addr);
+}
+
+lmk_UvRequest* lmk_tcp_connect(lmk_TaskScope scope,
+                              lmk_UvTcp* tcp,
+                              const char* ip,
+                              int port) {
+    return lmk_tcp_connect_async(scope.lifetime, scope.thread, scope.context, scope.task, tcp, ip, port);
 }
 
 lmk_UvRequest *lmk_tcp_read_async(lmk_Lifetime *lifetime,
@@ -129,6 +153,12 @@ lmk_UvRequest *lmk_tcp_read_async(lmk_Lifetime *lifetime,
                               (uv_stream_t *) &tcp->handle, buffer);
 }
 
+lmk_UvRequest* lmk_tcp_read(lmk_TaskScope scope,
+                            lmk_UvTcp* tcp,
+                            lmk_IoBuffer* buffer) {
+    return lmk_tcp_read_async(scope.lifetime, scope.thread, scope.context, scope.task, tcp, buffer);
+}
+
 lmk_UvRequest *lmk_tcp_write_async(lmk_Lifetime *lifetime,
                                    lmk_Thread *thread,
                                    lmk_Context ctx,
@@ -137,6 +167,12 @@ lmk_UvRequest *lmk_tcp_write_async(lmk_Lifetime *lifetime,
                                    lmk_IoBuffer *buffer) {
     return lmk_uv_stream_write(lifetime, thread->runtime, task, ctx,
                                (uv_stream_t *) &tcp->handle, buffer);
+}
+
+lmk_UvRequest* lmk_tcp_write(lmk_TaskScope scope,
+                             lmk_UvTcp* tcp,
+                             lmk_IoBuffer* buffer) {
+    return lmk_tcp_write_async(scope.lifetime, scope.thread, scope.context, scope.task, tcp, buffer);
 }
 
 int lmk_tcp_close(lmk_UvTcp *tcp) {

@@ -1,29 +1,19 @@
 #include <lmk/landmark_udp.h>
 #include <string.h>
 
-static int __lmk_udp_parse_address(const char* ip,
-                                   int port,
-                                   struct sockaddr_storage* outAddr,
-                                   int* outAddrLen) {
-    if (is_undefined(ip) || is_undefined(outAddr) || port <= 0 || port > 65535) {
-        return UV_EINVAL;
+static lmk_UvRequest* __lmk_udp_send_internal(lmk_Lifetime* lifetime,
+                                              lmk_Thread* thread,
+                                              lmk_Context ctx,
+                                              lmk_Task* task,
+                                              lmk_UvUdp* udp,
+                                              lmk_IoBuffer* buffer,
+                                              const struct sockaddr* address) {
+    if (is_undefined(lifetime) || is_undefined(thread) || is_undefined(udp) || is_undefined(buffer)) {
+        return null;
     }
 
-    memset(outAddr, 0, sizeof(*outAddr));
-
-    int err = uv_ip4_addr(ip, port, (struct sockaddr_in*)outAddr);
-    if (err == 0) {
-        if (is_not_undefined(outAddrLen)) {
-            *outAddrLen = sizeof(struct sockaddr_in);
-        }
-        return 0;
-    }
-
-    err = uv_ip6_addr(ip, port, (struct sockaddr_in6*)outAddr);
-    if (err == 0 && is_not_undefined(outAddrLen)) {
-        *outAddrLen = sizeof(struct sockaddr_in6);
-    }
-    return err;
+    lmk_io_buffer_prepare_uv(buffer);
+    return lmk_uv_udp_send(lifetime, thread->runtime, task, ctx, udp, buffer, address);
 }
 
 lmk_UvUdp* lmk_udp_new(lmk_Lifetime* lifetime,
@@ -41,7 +31,7 @@ int lmk_udp_bind(lmk_UvUdp* udp,
     }
 
     struct sockaddr_storage address;
-    int err = __lmk_udp_parse_address(ip, port, &address, null);
+    int err = lmk_io_parse_ip_address(ip, port, &address);
     if (err != 0) {
         return err;
     }
@@ -57,7 +47,7 @@ int lmk_udp_connect(lmk_UvUdp* udp,
     }
 
     struct sockaddr_storage address;
-    int err = __lmk_udp_parse_address(ip, port, &address, null);
+    int err = lmk_io_parse_ip_address(ip, port, &address);
     if (err != 0) {
         return err;
     }
@@ -72,12 +62,14 @@ lmk_UvRequest* lmk_udp_send_to_async(lmk_Lifetime* lifetime,
                                      lmk_UvUdp* udp,
                                      lmk_IoBuffer* buffer,
                                      const struct sockaddr* address) {
-    if (is_undefined(lifetime) || is_undefined(thread) || is_undefined(udp) || is_undefined(buffer)) {
-        return null;
-    }
+    return __lmk_udp_send_internal(lifetime, thread, ctx, task, udp, buffer, address);
+}
 
-    buffer->uv = uv_buf_init(buffer->data, (unsigned int)buffer->length);
-    return lmk_uv_udp_send(lifetime, thread->runtime, task, ctx, udp, buffer, address);
+lmk_UvRequest* lmk_udp_send_to(lmk_TaskScope scope,
+                               lmk_UvUdp* udp,
+                               lmk_IoBuffer* buffer,
+                               const struct sockaddr* address) {
+    return lmk_udp_send_to_async(scope.lifetime, scope.thread, scope.context, scope.task, udp, buffer, address);
 }
 
 lmk_UvRequest* lmk_udp_send_async(lmk_Lifetime* lifetime,
@@ -93,12 +85,20 @@ lmk_UvRequest* lmk_udp_send_async(lmk_Lifetime* lifetime,
     }
 
     struct sockaddr_storage address;
-    int err = __lmk_udp_parse_address(ip, port, &address, null);
+    int err = lmk_io_parse_ip_address(ip, port, &address);
     if (err != 0) {
         return null;
     }
 
     return lmk_udp_send_to_async(lifetime, thread, ctx, task, udp, buffer, (const struct sockaddr*)&address);
+}
+
+lmk_UvRequest* lmk_udp_send(lmk_TaskScope scope,
+                            lmk_UvUdp* udp,
+                            lmk_IoBuffer* buffer,
+                            const char* ip,
+                            int port) {
+    return lmk_udp_send_async(scope.lifetime, scope.thread, scope.context, scope.task, udp, buffer, ip, port);
 }
 
 lmk_UvRequest* lmk_udp_recv_async(lmk_Lifetime* lifetime,
@@ -114,6 +114,13 @@ lmk_UvRequest* lmk_udp_recv_async(lmk_Lifetime* lifetime,
 
     lmk_io_buffer_reset(buffer);
     return lmk_uv_udp_recv(lifetime, thread->runtime, task, ctx, udp, buffer, flags);
+}
+
+lmk_UvRequest* lmk_udp_recv(lmk_TaskScope scope,
+                            lmk_UvUdp* udp,
+                            lmk_IoBuffer* buffer,
+                            unsigned int flags) {
+    return lmk_udp_recv_async(scope.lifetime, scope.thread, scope.context, scope.task, udp, buffer, flags);
 }
 
 lmk_UvRequest* lmk_udp_recv_alloc_async(lmk_Thread* thread,
