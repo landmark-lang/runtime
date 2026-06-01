@@ -5,6 +5,7 @@
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stddef.h>
+#include <ucontext.h>
 #include <uv.h>
 
 #define LMK_OBJ_MAGIC0 (0xDE)
@@ -121,7 +122,6 @@ typedef enum {
 
 typedef enum {
     lmk_ThreadStandard = 0,
-    lmk_ThreadPinned = 1,
 } lmk_ThreadKind;
 
 typedef enum {
@@ -174,7 +174,7 @@ typedef void (*lmk_TaskCallback)(struct __lmk_Task* task, void* data);
 typedef void (*lmk_TaskCatchCallback)(struct __lmk_Task* task, struct __lmk_LandmarkError* error, void* userData);
 typedef void* (*lmk_ExecutionFrame)(void* receiver, struct __lmk_Context parent, va_list args);
 typedef void* (*lmk_ExecutionFrameUnified)(void* optional_receiver, struct __lmk_Context parent_context, ...);
-typedef void* (*lmk_OffloadWork)(void* payload);
+typedef void* (*lmk_OffloadWorkUnified)(void* optional_receiver, struct __lmk_Context parent_context, ...);
 typedef void (*lmk_OffloadComplete)(struct __lmk_Task* task, void* result);
 typedef uint8_t (*lmk_CompleterPoll)(struct __lmk_Completer* completer, struct __lmk_Task* task);
 
@@ -675,6 +675,13 @@ typedef struct LMK_CACHE_ALIGNED __lmk_Task {
     lmk_LandmarkError* exception;
     lmk_TaskCatchCallback catchHandler;
     void* catchUserData;
+    ucontext_t context;
+    uint8_t contextInitialized;
+    uint8_t contextFastPath;
+    uint8_t contextYielded;
+    size_t executionBudget;
+    size_t stackSize;
+    uint8_t* stack;
 } lmk_Task;
 
 typedef struct __lmk_FrameCapture {
@@ -693,30 +700,34 @@ typedef struct __lmk_OffloadRequest {
     uv_work_t work;
     struct __lmk_Runtime* runtime;
     lmk_Task* task;
-    lmk_OffloadWork worker;
+    lmk_OffloadWorkUnified worker;
     lmk_OffloadComplete complete;
-    void* payload;
+    lmk_Context context;
+    void* receiver;
+    size_t argCount;
+    void** args;
     void* result;
     int status;
-    struct __lmk_OffloadRequest* next;
 } lmk_OffloadRequest;
+
+typedef struct __lmk_TaskNode {
+    struct __lmk_TaskNode* next;
+    struct __lmk_TaskNode* prev;
+    lmk_Task* task;
+} lmk_TaskNode;
 
 typedef struct LMK_CACHE_ALIGNED __lmk_RuntimeSchedulerState {
     uv_mutex_t localLock;
     atomic_uchar schedulerActive;
-    size_t budget;
-    size_t budgetUsed;
+    size_t executionBudget;
+    size_t executionBudgetUsed;
     atomic_size_t localSize;
-    lmk_Task* localHead;
-    lmk_Task* localTail;
+    lmk_TaskNode* localHead;
+    lmk_TaskNode* localTail;
     lmk_Task* currentTask;
+    ucontext_t schedulerContext;
+    atomic_size_t runnableCount;
 } lmk_RuntimeSchedulerState;
-
-typedef struct LMK_CACHE_ALIGNED __lmk_RuntimeCompletionState {
-    uv_mutex_t completedLock;
-    lmk_OffloadRequest* completedHead;
-    lmk_OffloadRequest* completedTail;
-} lmk_RuntimeCompletionState;
 
 typedef struct LMK_CACHE_ALIGNED __lmk_Runtime {
     uv_loop_t* loop;
@@ -724,7 +735,6 @@ typedef struct LMK_CACHE_ALIGNED __lmk_Runtime {
     uv_async_t wake;
     struct __lmk_Thread* owner;
     lmk_RuntimeSchedulerState schedulerState;
-    lmk_RuntimeCompletionState completionState;
 } lmk_Runtime;
 
 typedef struct __lmk_IoBuffer {
@@ -1078,21 +1088,13 @@ lmk_Thread* lmk_thread_init();
 lmk_Thread* lmk_thread_initKind(lmk_ThreadKind kind);
 lmk_Thread* lmk_thread_initNamed(const char* name);
 lmk_Thread* lmk_thread_initKindNamed(lmk_ThreadKind kind, const char* name);
-lmk_Thread* lmk_thread_initPinned(void);
-lmk_Thread* lmk_thread_initPinnedNamed(const char* name);
 int lmk_thread_start(lmk_Thread* thread, lmk_ThreadEntryPoint entry);
 void lmk_thread_setup(lmk_Thread* thread);
 void lmk_thread_join(lmk_Thread* thread);
 lmk_Thread* lmk_thread_getCallingThread(void);
 lmk_Environment* lmk_env_init(lmk_Lifetime* lifetime, lmk_Thread* thread);
-void lmk_thread_setPinnedLimit(size_t limit);
-size_t lmk_thread_getPinnedLimit(void);
 size_t lmk_thread_count(void);
 lmk_Thread* lmk_thread_at(size_t index);
-size_t lmk_thread_get_all_pinned(lmk_Thread** output, size_t capacity);
-lmk_Thread* lmk_thread_get_most_free_pinned(void);
-size_t get_all_pinned_threads(lmk_Thread** output, size_t capacity);
-lmk_Thread* get_most_free_pinned_thread(void);
 
 // Runtime scheduler and task APIs.
 void lmk_runtime_init(lmk_Runtime* runtime, uv_loop_t* loop, size_t budget);
@@ -1107,9 +1109,17 @@ void lmk_task_release(lmk_Task* task);
 size_t lmk_runtime_task_load(lmk_Runtime* runtime);
 void lmk_task_set_catch(lmk_Task* task, lmk_TaskCatchCallback handler, void* userData);
 void lmk_task_raise_error(lmk_Task* task, lmk_Lifetime* lifetime, const char* code, const char* reason, const char* message);
+void lmk_task_yield(void);
+void landmark_task_yield(void);
 
 // Sync-to-async offloading.
-int lmk_runtime_offload(lmk_Runtime* runtime, lmk_Task* task, lmk_OffloadWork worker, lmk_OffloadComplete complete, void* payload);
+lmk_Task* lmk_runtime_offload(lmk_Runtime* runtime,
+                              lmk_Context parentContext,
+                              lmk_OffloadWorkUnified worker,
+                              lmk_OffloadComplete complete,
+                              void* optionalReceiver,
+                              size_t argCount,
+                              ...);
 
 // Completer and frame helpers.
 lmk_Completer* lmk_completer_new(lmk_Lifetime* lifetime, lmk_CompleterPoll poll, void* userData);
