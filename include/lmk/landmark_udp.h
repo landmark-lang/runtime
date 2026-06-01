@@ -44,6 +44,11 @@ lmk_UvRequest* lmk_udp_send_async(lmk_Lifetime* lifetime,
                                   lmk_IoBuffer* buffer,
                                   const char* ip,
                                   int port);
+lmk_UvRequest* lmk_udp_send(lmk_TaskScope scope,
+                            lmk_UvUdp* udp,
+                            lmk_IoBuffer* buffer,
+                            const char* ip,
+                            int port);
 
 lmk_UvRequest* lmk_udp_send_to_async(lmk_Lifetime* lifetime,
                                      lmk_Thread* thread,
@@ -52,6 +57,10 @@ lmk_UvRequest* lmk_udp_send_to_async(lmk_Lifetime* lifetime,
                                      lmk_UvUdp* udp,
                                      lmk_IoBuffer* buffer,
                                      const struct sockaddr* address);
+lmk_UvRequest* lmk_udp_send_to(lmk_TaskScope scope,
+                               lmk_UvUdp* udp,
+                               lmk_IoBuffer* buffer,
+                               const struct sockaddr* address);
 
 lmk_UvRequest* lmk_udp_recv_async(lmk_Lifetime* lifetime,
                                   lmk_Thread* thread,
@@ -60,6 +69,10 @@ lmk_UvRequest* lmk_udp_recv_async(lmk_Lifetime* lifetime,
                                   lmk_UvUdp* udp,
                                   lmk_IoBuffer* buffer,
                                   unsigned int flags);
+lmk_UvRequest* lmk_udp_recv(lmk_TaskScope scope,
+                            lmk_UvUdp* udp,
+                            lmk_IoBuffer* buffer,
+                            unsigned int flags);
 
 /*
  * Allocate a datagram buffer from ctx.localLifetime (mandatory) and issue

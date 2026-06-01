@@ -55,6 +55,17 @@ lmk_UvTcp* lmk_tcp_new(lmk_Lifetime* lifetime,
                           lmk_Thread*   thread,
                           lmk_Context   ctx);
 
+/**
+ * Allocate a server handle and start listening in one call.
+ */
+int lmk_tcp_open_listen(lmk_Lifetime* lifetime,
+                        lmk_Thread* thread,
+                        lmk_Context ctx,
+                        lmk_UvTcp** out_server,
+                        const char* ip,
+                        int port,
+                        int backlog);
+
 /* -------------------------------------------------------------------------
  * Server-side helpers
  * ---------------------------------------------------------------------- */
@@ -105,6 +116,10 @@ lmk_UvRequest* lmk_tcp_accept_async(lmk_Lifetime* lifetime,
                                        lmk_UvTcp*    server,
                                        lmk_UvTcp*    client,
                                        int           backlog);
+lmk_UvRequest* lmk_tcp_accept(lmk_TaskScope scope,
+                              lmk_UvTcp* server,
+                              lmk_UvTcp* client,
+                              int backlog);
 
 /* -------------------------------------------------------------------------
  * Client-side helpers
@@ -128,6 +143,10 @@ lmk_UvRequest* lmk_tcp_connect_async(lmk_Lifetime* lifetime,
                                         lmk_UvTcp*    tcp,
                                         const char*   ip,
                                         int           port);
+lmk_UvRequest* lmk_tcp_connect(lmk_TaskScope scope,
+                               lmk_UvTcp* tcp,
+                               const char* ip,
+                               int port);
 
 /* -------------------------------------------------------------------------
  * Data transfer
@@ -148,6 +167,9 @@ lmk_UvRequest* lmk_tcp_read_async(lmk_Lifetime* lifetime,
                                      lmk_Task*     task,
                                      lmk_UvTcp*    tcp,
                                      lmk_IoBuffer* buffer);
+lmk_UvRequest* lmk_tcp_read(lmk_TaskScope scope,
+                            lmk_UvTcp* tcp,
+                            lmk_IoBuffer* buffer);
 
 /**
  * lmk_tcp_write_async — send data over a connected TCP stream.
@@ -162,6 +184,9 @@ lmk_UvRequest* lmk_tcp_write_async(lmk_Lifetime* lifetime,
                                       lmk_Task*     task,
                                       lmk_UvTcp*    tcp,
                                       lmk_IoBuffer* buffer);
+lmk_UvRequest* lmk_tcp_write(lmk_TaskScope scope,
+                             lmk_UvTcp* tcp,
+                             lmk_IoBuffer* buffer);
 
 /* -------------------------------------------------------------------------
  * Teardown

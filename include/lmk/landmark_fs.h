@@ -58,6 +58,10 @@ lmk_UvRequest* lmk_fs_open(lmk_Lifetime* lifetime,
                               const char*   path,
                               int           flags,
                               int           mode);
+lmk_UvRequest* lmk_fs_open_task(lmk_TaskScope scope,
+                               const char* path,
+                               int flags,
+                               int mode);
 
 /**
  * lmk_fs_close — async file close.
@@ -71,6 +75,7 @@ lmk_UvRequest* lmk_fs_close(lmk_Lifetime* lifetime,
                                lmk_Context   ctx,
                                lmk_Task*     task,
                                uv_file       fd);
+lmk_UvRequest* lmk_fs_close_task(lmk_TaskScope scope, uv_file fd);
 
 /* -------------------------------------------------------------------------
  * Read / write
@@ -94,6 +99,10 @@ lmk_UvRequest* lmk_fs_read(lmk_Lifetime* lifetime,
                               uv_file       fd,
                               lmk_IoBuffer* buffer,
                               int64_t       offset);
+lmk_UvRequest* lmk_fs_read_task(lmk_TaskScope scope,
+                               uv_file fd,
+                               lmk_IoBuffer* buffer,
+                               int64_t offset);
 
 /**
  * lmk_fs_write — async file write.
@@ -108,6 +117,10 @@ lmk_UvRequest* lmk_fs_write(lmk_Lifetime* lifetime,
                                uv_file       fd,
                                lmk_IoBuffer* buffer,
                                int64_t       offset);
+lmk_UvRequest* lmk_fs_write_task(lmk_TaskScope scope,
+                                uv_file fd,
+                                lmk_IoBuffer* buffer,
+                                int64_t offset);
 
 /* -------------------------------------------------------------------------
  * Metadata
@@ -125,6 +138,7 @@ lmk_UvRequest* lmk_fs_stat(lmk_Lifetime* lifetime,
                               lmk_Context   ctx,
                               lmk_Task*     task,
                               const char*   path);
+lmk_UvRequest* lmk_fs_stat_task(lmk_TaskScope scope, const char* path);
 
 /* -------------------------------------------------------------------------
  * Directory listing
@@ -144,6 +158,9 @@ lmk_UvRequest* lmk_fs_scandir(lmk_Lifetime* lifetime,
                                  lmk_Task*     task,
                                  const char*   path,
                                  int           flags);
+lmk_UvRequest* lmk_fs_scandir_task(lmk_TaskScope scope,
+                                  const char* path,
+                                  int flags);
 
 /* -------------------------------------------------------------------------
  * Filesystem event watching
@@ -172,5 +189,8 @@ lmk_UvRequest* lmk_fs_watch(lmk_Lifetime* lifetime,
                                lmk_Task*     task,
                                const char*   path,
                                unsigned int  flags);
+lmk_UvRequest* lmk_fs_watch_task(lmk_TaskScope scope,
+                                const char* path,
+                                unsigned int flags);
 
 #endif /* LMK_LANDMARK_FS_H */
