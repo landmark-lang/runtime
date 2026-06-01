@@ -369,13 +369,6 @@ const lmk_ReflectMethod* lmk_reflect_get_method(const lmk_Type* type, const char
         return null;
     }
 
-    const lmk_ReflectMethod* lmk_reflect_get_method_str(const lmk_Type* type, const char* name) {
-        if (is_undefined(name)) {
-            return null;
-        }
-        return lmk_reflect_get_method(type, name, strlen(name));
-    }
-
     for (size_t i = 0; i < resolved->methodCount; i++) {
         const lmk_ReflectMethod* method = &resolved->methods[i];
         if (method->nameLen == nameLen && memcmp(method->name, name, nameLen) == 0) {
@@ -384,6 +377,13 @@ const lmk_ReflectMethod* lmk_reflect_get_method(const lmk_Type* type, const char
     }
 
     return null;
+}
+
+const lmk_ReflectMethod* lmk_reflect_get_method_str(const lmk_Type* type, const char* name) {
+    if (is_undefined(name)) {
+        return null;
+    }
+    return lmk_reflect_get_method(type, name, strlen(name));
 }
 
 const lmk_Annotation* lmk_reflect_get_property_annotation(const lmk_ReflectProperty* property,

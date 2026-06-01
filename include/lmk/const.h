@@ -544,15 +544,15 @@ typedef struct __lmk_Context {
  */
 typedef struct __lmk_TaskScope {
     lmk_Lifetime* lifetime;
-    lmk_Thread* thread;
+    struct __lmk_Thread* thread;
     lmk_Context context;
-    lmk_Task* task;
+    struct __lmk_Task* task;
 } lmk_TaskScope;
 
 inline static lmk_TaskScope lmk_task_scope(lmk_Lifetime* lifetime,
-                                           lmk_Thread* thread,
+                                           struct __lmk_Thread* thread,
                                            lmk_Context context,
-                                           lmk_Task* task) {
+                                           struct __lmk_Task* task) {
     lmk_TaskScope scope = {
         .lifetime = lifetime,
         .thread = thread,
