@@ -175,8 +175,6 @@ static lmk_Task* __lmk_task_queue_pop_head(lmk_TaskNode** head, lmk_TaskNode** t
     }
 
     lmk_Task* task = node->task;
-    task->next = null;
-    task->prev = null;
     __lmk_task_node_free(node);
     return task;
 }
@@ -195,8 +193,6 @@ static lmk_Task* __lmk_task_queue_pop_tail(lmk_TaskNode** head, lmk_TaskNode** t
     }
 
     lmk_Task* task = node->task;
-    task->next = null;
-    task->prev = null;
     __lmk_task_node_free(node);
     return task;
 }
@@ -770,7 +766,7 @@ lmk_Task* lmk_runtime_offload(lmk_Runtime* runtime,
                               void* optionalReceiver,
                               size_t argCount,
                               ...) {
-    if (is_undefined(runtime) || is_undefined(worker)) {
+    if (is_undefined(runtime) || is_undefined(worker) || argCount > 8) {
         return null;
     }
 
@@ -787,7 +783,7 @@ lmk_Task* lmk_runtime_offload(lmk_Runtime* runtime,
     request->complete = complete;
     request->context = parentContext;
     request->receiver = optionalReceiver;
-    request->argCount = argCount > 8 ? 8 : argCount;
+    request->argCount = argCount;
     request->work.data = request;
 
     if (request->argCount > 0) {

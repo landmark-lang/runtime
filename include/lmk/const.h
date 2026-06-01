@@ -675,11 +675,17 @@ typedef struct LMK_CACHE_ALIGNED __lmk_Task {
     lmk_LandmarkError* exception;
     lmk_TaskCatchCallback catchHandler;
     void* catchUserData;
+    /**
+     * Cooperative scheduling context and state for CPU-bound yielding.
+     */
     ucontext_t context;
     uint8_t contextInitialized;
     uint8_t contextFastPath;
     uint8_t contextYielded;
     size_t executionBudget;
+    /**
+     * Fixed-size stack reserved for ucontext execution.
+     */
     size_t stackSize;
     uint8_t* stack;
 } lmk_Task;
