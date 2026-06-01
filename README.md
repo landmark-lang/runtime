@@ -42,12 +42,10 @@ The execution chain is:
   2. global queue
   3. stealing from the tail of another standard worker's local queue
 
-### Pinned threads
-- Pinned threads are created explicitly with `lmk_thread_initPinned()`.
-- No pinned threads are created by default.
-- Pinned threads never push work into the global queue and never participate in work-stealing.
-- Tasks dispatched onto a pinned thread stay on that thread's event loop until completion.
-- The total pinned-thread count is capped by `lmk_thread_setPinnedLimit(...)` or `LMK_PINNED_THREAD_LIMIT`.
+### Cooperative CPU-loop yielding
+- Scheduler queues are linked lists of static-lifetime `TaskNode` entries.
+- If logical runnable depth is `1`, the scheduler runs the task callback directly (fast path).
+- If logical runnable depth is `> 1`, tasks run in `ucontext` frames with a fixed stack and can call `landmark_task_yield()` / `lmk_task_yield()` to cooperatively yield.
 - Every thread has a diagnostic name; if none is provided, the runtime assigns `thread-<atomic-id>`.
 
 ### Queue Wake Lock
@@ -328,21 +326,13 @@ Before a thread reaches terminal runtime shutdown, the runtime dispatches `lmk$o
   - `lmk_task_spawn`
   - `lmk_task_spawn_completer`
 - Offload bridge:
-  - `lmk_runtime_offload`
+  - `lmk_runtime_offload(runtime, parentContext, workerUnified, complete, receiver, argCount, ...)`
 - Completion bridge:
   - `lmk_uv_request_completer`
   - `lmk_uv_request_poll`
 
-## Pinned Thread APIs
-- `lmk_thread_initPinned()`
-- `lmk_thread_initPinnedNamed(const char* name)`
+## Thread APIs
 - `lmk_thread_initNamed(const char* name)`
-- `lmk_thread_setPinnedLimit(size_t limit)`
-- `lmk_thread_getPinnedLimit()`
-- `lmk_thread_get_all_pinned(...)`
-- `lmk_thread_get_most_free_pinned()`
-- `get_all_pinned_threads(...)`
-- `get_most_free_pinned_thread()`
 
 ## I/O Wrapper APIs
 ### Shared helpers
@@ -543,13 +533,12 @@ meson compile -C build
 ./build/example_udp_echo_server      # listens on :9001
 ```
 
-### Pick the least busy pinned thread
+### Cooperative yield in CPU-bound loops
 ```c
-lmk_thread_setPinnedLimit(4);
-lmk_Thread* pinned = lmk_thread_initPinned();
-lmk_thread_start(pinned, entrypoint);
-
-lmk_Thread* target = get_most_free_pinned_thread();
+while (work_remaining) {
+  do_some_cpu_work();
+  landmark_task_yield();
+}
 ```
 
 ### Await a timer through the Completer API
