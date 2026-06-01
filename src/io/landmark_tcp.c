@@ -118,9 +118,15 @@ lmk_UvRequest *lmk_tcp_connect_async(lmk_Lifetime *lifetime,
                                     const char *ip,
                                     int port) {
     struct sockaddr_storage addr;
+    memset(&addr, 0, sizeof(addr));
     int err = lmk_io_parse_ip_address(ip, port, &addr);
     if (err != 0) {
-        return null;
+        /*
+         * Preserve historical behavior: return a failed request object
+         * instead of null so callers can still inspect completion status.
+         */
+        return lmk_uv_tcp_connect(lifetime, thread->runtime, task, ctx,
+                                  tcp, (const struct sockaddr *) &addr);
     }
 
     return lmk_uv_tcp_connect(lifetime, thread->runtime, task, ctx,
