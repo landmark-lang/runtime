@@ -1,6 +1,10 @@
 #ifndef __std_lmk_runtime
 #define __std_lmk_runtime
 
+#ifndef _XOPEN_SOURCE
+#define _XOPEN_SOURCE 600
+#endif
+
 #include <stdint.h>
 #include <stdarg.h>
 #include <stdatomic.h>

@@ -297,3 +297,11 @@ void lmk_main(lmk_Environment* env) {
      * then drains the loop, closes handles, and returns to the OS.
      */
 }
+
+void* lmk$onPanic(void* optional_receiver, lmk_Context parent_context, ...) {
+    return null;
+}
+
+void* lmk$onExit(void* optional_receiver, lmk_Context parent_context, ...) {
+    return null;
+}

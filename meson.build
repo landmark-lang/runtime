@@ -14,10 +14,8 @@ incdir = include_directories(['include', '/usr/local/include/'])
 lib_args = ['-DBUILDING_MESON_LIBRARY', '-Wall', '-g', '-lstatic', '-pthread']
 
 # To resolve our libraries.
-lib_path = meson.current_source_dir() / 'lib/x86_64-linux'
-libuv = cc.find_library('uv_stat', dirs : lib_path)
-sqlite = cc.find_library('sqlite3', dirs : lib_path)
-raylib = cc.find_library('raylib', dirs : lib_path)
+lib_path = meson.current_source_dir() / 'lib'
+libuv = cc.find_library('uv', dirs : lib_path)
 
 # Our sourcemap
 sources = [
@@ -61,7 +59,7 @@ lmk_rt = static_library(
     install : true,
     c_args : lib_args,
     include_directories : incdir,
-    dependencies : [libuv, sqlite, raylib]
+    dependencies : [libuv]
 )
 
 # -------------------------------------------------------------------------
@@ -73,7 +71,7 @@ lmk_rt = static_library(
 
 example_args      = ['-Wall', '-g', '-pthread']
 example_link_args = ['-no-pie']
-example_deps = [libuv, sqlite, raylib]
+example_deps = [libuv]
 
 executable(
     'example_console_streaming',
