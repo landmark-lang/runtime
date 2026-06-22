@@ -8,7 +8,6 @@
 - [Lifetime Guardrails](#lifetime-guardrails)
 - [Hierarchical Memory Safety & Runtime Reflection](#hierarchical-memory-safety--runtime-reflection)
 - [Core Runtime APIs](#core-runtime-apis)
-- [Pinned Thread APIs](#pinned-thread-apis)
 - [I/O Wrapper APIs](#io-wrapper-apis)
 - [High-Level API Reference](#high-level-api-reference)
 - [Examples](#examples)
@@ -232,7 +231,7 @@ typedef struct __lmk_Annotation {
 } lmk_Annotation;
 ```
 
-Annotations are attached to `lmk_Type` entries at type-table initialisation time and are **never copied or heap-allocated** by the reflection engine, making annotation lookups free of dynamic allocation on the hot path.
+Annotations are attached to `lmk_Type` entries at type-table initialization time and are **never copied or heap-allocated** by the reflection engine, making annotation lookups free of dynamic allocation on the hot path.
 
 In 0.0.3, `lmk_Type` also carries rich member metadata:
 
@@ -247,18 +246,18 @@ This enables runtime listing, annotation lookup, and dynamic interaction with co
 
 **Core reflection functions**:
 
-| Function | Description |
-|---|---|
-| `lmk_reflect_type_of(ptr)` | Return the `lmk_Type` descriptor for a managed allocation. Falls back to `lmk_TypeUnsafeAny` for unrecognised pointers. |
-| `lmk_reflect_size_of(ptr)` | Return the allocation size (bytes) recorded in the chunk header. Returns 0 for unrecognised pointers. |
-| `lmk_reflect_get_annotation(type, name, nameLen)` | Linear search over `type->annotations`; returns a const pointer or NULL. |
-| `lmk_reflect_get_object_annotation(ptr, name, nameLen)` | Combines `lmk_reflect_type_of` + `lmk_reflect_get_annotation` in one call. |
-| `lmk_reflect_get_properties(type, &out)` / `lmk_reflect_get_methods(type, &out)` | Enumerate all registered properties and methods for a type. |
-| `lmk_reflect_get_property(type, name, len)` | Cached property lookup by name (offset metadata included). |
-| `lmk_reflect_get_property_value(instance, ...)` / `lmk_reflect_set_property_value(instance, ...)` | Safe offset-based read/write against real struct memory. |
-| `lmk_reflect_invoke_method(instance, name, len, parent, argc, argv, &status)` | Dynamic method dispatch using unified frame signature with auto receiver. |
+| Function                                                                                          | Description                                                                                                             |
+|---------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------|
+| `lmk_reflect_type_of(ptr)`                                                                        | Return the `lmk_Type` descriptor for a managed allocation. Falls back to `lmk_TypeUnsafeAny` for unrecognised pointers. |
+| `lmk_reflect_size_of(ptr)`                                                                        | Return the allocation size (bytes) recorded in the chunk header. Returns 0 for unrecognised pointers.                   |
+| `lmk_reflect_get_annotation(type, name, nameLen)`                                                 | Linear search over `type->annotations`; returns a const pointer or NULL.                                                |
+| `lmk_reflect_get_object_annotation(ptr, name, nameLen)`                                           | Combines `lmk_reflect_type_of` + `lmk_reflect_get_annotation` in one call.                                              |
+| `lmk_reflect_get_properties(type, &out)` / `lmk_reflect_get_methods(type, &out)`                  | Enumerate all registered properties and methods for a type.                                                             |
+| `lmk_reflect_get_property(type, name, len)`                                                       | Cached property lookup by name (offset metadata included).                                                              |
+| `lmk_reflect_get_property_value(instance, ...)` / `lmk_reflect_set_property_value(instance, ...)` | Safe offset-based read/write against real struct memory.                                                                |
+| `lmk_reflect_invoke_method(instance, name, len, parent, argc, argv, &status)`                     | Dynamic method dispatch using unified frame signature with auto receiver.                                               |
 
-**Example — attaching annotations at table initialisation**:
+**Example — attaching annotations at table initialization**:
 
 ```c
 static const lmk_Annotation myAnnotations[] = {
@@ -412,13 +411,13 @@ against `lmk_rt`.
 
 ### `landmark_console.h` — Console I/O
 
-| Function | Description |
-|---|---|
-| `lmk_console_print(thread, text, len)` | Fire-and-forget write to stdout; stream is lazy-opened and closed after the write completes. |
-| `lmk_console_println(thread, text, len)` | Same as `print` with a trailing newline. |
-| `lmk_console_eprint(thread, text, len)` | Fire-and-forget write to stderr; stream is lazy-opened and closed after completion. |
-| `lmk_console_write_async(lifetime, thread, ctx, buf, use_stderr)` | Async write with ref-counted lazy stdout/stderr reuse and close-on-zero semantics. |
-| `lmk_console_read_async(lifetime, thread, ctx, task, buf)` | Async single-shot stdin read with exclusive access; busy collisions raise `ERR_STREAM_BUSY` and stdin is closed on completion. |
+| Function                                                          | Description                                                                                                                    |
+|-------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------|
+| `lmk_console_print(thread, text, len)`                            | Fire-and-forget write to stdout; stream is lazy-opened and closed after the write completes.                                   |
+| `lmk_console_println(thread, text, len)`                          | Same as `print` with a trailing newline.                                                                                       |
+| `lmk_console_eprint(thread, text, len)`                           | Fire-and-forget write to stderr; stream is lazy-opened and closed after completion.                                            |
+| `lmk_console_write_async(lifetime, thread, ctx, buf, use_stderr)` | Async write with ref-counted lazy stdout/stderr reuse and close-on-zero semantics.                                             |
+| `lmk_console_read_async(lifetime, thread, ctx, task, buf)`        | Async single-shot stdin read with exclusive access; busy collisions raise `ERR_STREAM_BUSY` and stdin is closed on completion. |
 
 **Fire-and-forget snippet** (from `examples/console_streaming/`):
 ```c
@@ -437,13 +436,13 @@ task->state = lmk_TaskBlocked;  // suspend until read completes
 
 ### `landmark_dns.h` — DNS Resolution
 
-| Function | Description |
-|---|---|
-| `lmk_dns_resolve(lifetime, thread, ctx, task, host, service, hints)` | Async `getaddrinfo`; returns `lmk_UvRequest*`. |
-| `lmk_dns_reverse(lifetime, thread, ctx, task, addr, flags)` | Async `getnameinfo` (reverse lookup). |
-| `lmk_dns_free_result(addrinfo*)` | Release the `struct addrinfo` list from a completed resolve. |
-| `lmk_dns_first_ipv4(result, buf, len)` | Extract the first IPv4 address as a dotted-decimal string. |
-| `lmk_dns_first_ipv6(result, buf, len)` | Extract the first IPv6 address. |
+| Function                                                             | Description                                                  |
+|----------------------------------------------------------------------|--------------------------------------------------------------|
+| `lmk_dns_resolve(lifetime, thread, ctx, task, host, service, hints)` | Async `getaddrinfo`; returns `lmk_UvRequest*`.               |
+| `lmk_dns_reverse(lifetime, thread, ctx, task, addr, flags)`          | Async `getnameinfo` (reverse lookup).                        |
+| `lmk_dns_free_result(addrinfo*)`                                     | Release the `struct addrinfo` list from a completed resolve. |
+| `lmk_dns_first_ipv4(result, buf, len)`                               | Extract the first IPv4 address as a dotted-decimal string.   |
+| `lmk_dns_first_ipv6(result, buf, len)`                               | Extract the first IPv6 address.                              |
 
 **Snippet** (from `examples/dns_resolution/`):
 ```c
@@ -461,29 +460,29 @@ lmk_dns_free_result(result);
 
 ### `landmark_fs.h` — Filesystem
 
-| Function | Description |
-|---|---|
-| `lmk_fs_open(lifetime, thread, ctx, task, path, flags, mode)` | Async file open; result fd via `lmk_uv_request_result`. |
-| `lmk_fs_read(lifetime, thread, ctx, task, fd, buf, offset)` | Async read; `buf->length` set on completion. |
-| `lmk_fs_write(lifetime, thread, ctx, task, fd, buf, offset)` | Async write. |
-| `lmk_fs_close(lifetime, thread, ctx, task, fd)` | Async close. |
-| `lmk_fs_stat(lifetime, thread, ctx, task, path)` | Async stat; `uv_stat_t*` via `lmk_uv_request_pointer`. |
-| `lmk_fs_scandir(lifetime, thread, ctx, task, path, flags)` | Async directory scan; iterate with `lmk_uv_fs_scandir_next`. |
-| `lmk_fs_watch(lifetime, thread, ctx, task, path, flags)` | Single-shot filesystem change event. |
+| Function                                                      | Description                                                  |
+|---------------------------------------------------------------|--------------------------------------------------------------|
+| `lmk_fs_open(lifetime, thread, ctx, task, path, flags, mode)` | Async file open; result fd via `lmk_uv_request_result`.      |
+| `lmk_fs_read(lifetime, thread, ctx, task, fd, buf, offset)`   | Async read; `buf->length` set on completion.                 |
+| `lmk_fs_write(lifetime, thread, ctx, task, fd, buf, offset)`  | Async write.                                                 |
+| `lmk_fs_close(lifetime, thread, ctx, task, fd)`               | Async close.                                                 |
+| `lmk_fs_stat(lifetime, thread, ctx, task, path)`              | Async stat; `uv_stat_t*` via `lmk_uv_request_pointer`.       |
+| `lmk_fs_scandir(lifetime, thread, ctx, task, path, flags)`    | Async directory scan; iterate with `lmk_uv_fs_scandir_next`. |
+| `lmk_fs_watch(lifetime, thread, ctx, task, path, flags)`      | Single-shot filesystem change event.                         |
 
 ---
 
 ### `landmark_tcp.h` — TCP Networking
 
-| Function | Description |
-|---|---|
-| `lmk_tcp_new(lifetime, thread, ctx)` | Create and init a TCP handle (`uv_tcp_init` equivalent). |
-| `lmk_tcp_listen(server, ip, port, backlog)` | Bind + listen in one call. Returns `0` or UV error code. |
-| `lmk_tcp_accept_async(lifetime, thread, ctx, task, server, client, backlog)` | Wait for the next incoming connection. |
-| `lmk_tcp_connect_async(lifetime, thread, ctx, task, tcp, ip, port)` | Outbound connection with automatic address parsing. |
-| `lmk_tcp_read_async(lifetime, thread, ctx, task, tcp, buf)` | Receive data; `buf->length` set on completion. |
-| `lmk_tcp_write_async(lifetime, thread, ctx, task, tcp, buf)` | Send data. |
-| `lmk_tcp_close(tcp)` | Cancel pending requests and close the OS socket. |
+| Function                                                                     | Description                                              |
+|------------------------------------------------------------------------------|----------------------------------------------------------|
+| `lmk_tcp_new(lifetime, thread, ctx)`                                         | Create and init a TCP handle (`uv_tcp_init` equivalent). |
+| `lmk_tcp_listen(server, ip, port, backlog)`                                  | Bind + listen in one call. Returns `0` or UV error code. |
+| `lmk_tcp_accept_async(lifetime, thread, ctx, task, server, client, backlog)` | Wait for the next incoming connection.                   |
+| `lmk_tcp_connect_async(lifetime, thread, ctx, task, tcp, ip, port)`          | Outbound connection with automatic address parsing.      |
+| `lmk_tcp_read_async(lifetime, thread, ctx, task, tcp, buf)`                  | Receive data; `buf->length` set on completion.           |
+| `lmk_tcp_write_async(lifetime, thread, ctx, task, tcp, buf)`                 | Send data.                                               |
+| `lmk_tcp_close(tcp)`                                                         | Cancel pending requests and close the OS socket.         |
 
 **Echo server snippet** (from `examples/tcp_echo_server/`):
 ```c
@@ -505,16 +504,16 @@ lmk_UvRequest* readReq = lmk_tcp_read_async(lifetime, env->thread, ctx,
 
 ### `landmark_udp.h` — UDP Networking
 
-| Function | Description |
-|---|---|
-| `lmk_udp_new(lifetime, thread, ctx)` | Create/init a UDP handle (`uv_udp_init` equivalent). |
-| `lmk_udp_bind(udp, ip, port, flags)` | Bind to local address with IPv4/IPv6 parsing. |
-| `lmk_udp_connect(udp, ip, port)` | Optional connected-UDP peer binding. |
-| `lmk_udp_send_async(...)` / `lmk_udp_send_to_async(...)` | Async datagram send with task resumption support. |
-| `lmk_udp_recv_async(...)` | Receive into a caller-provided arena IoBuffer. |
-| `lmk_udp_recv_alloc_async(thread, ctx, task, udp, cap, flags, &buf)` | Allocates receive buffer from `ctx.localLifetime` and awaits one datagram. |
-| `lmk_udp_request_source_ip(req, out, len)` / `lmk_udp_request_source_port(req, &port)` | Decode source endpoint from completed receive request metadata. |
-| `lmk_udp_close(udp)` | Gracefully close underlying socket handle. |
+| Function                                                                               | Description                                                                |
+|----------------------------------------------------------------------------------------|----------------------------------------------------------------------------|
+| `lmk_udp_new(lifetime, thread, ctx)`                                                   | Create/init a UDP handle (`uv_udp_init` equivalent).                       |
+| `lmk_udp_bind(udp, ip, port, flags)`                                                   | Bind to local address with IPv4/IPv6 parsing.                              |
+| `lmk_udp_connect(udp, ip, port)`                                                       | Optional connected-UDP peer binding.                                       |
+| `lmk_udp_send_async(...)` / `lmk_udp_send_to_async(...)`                               | Async datagram send with task resumption support.                          |
+| `lmk_udp_recv_async(...)`                                                              | Receive into a caller-provided arena IoBuffer.                             |
+| `lmk_udp_recv_alloc_async(thread, ctx, task, udp, cap, flags, &buf)`                   | Allocates receive buffer from `ctx.localLifetime` and awaits one datagram. |
+| `lmk_udp_request_source_ip(req, out, len)` / `lmk_udp_request_source_port(req, &port)` | Decode source endpoint from completed receive request metadata.            |
+| `lmk_udp_close(udp)`                                                                   | Gracefully close underlying socket handle.                                 |
 
 **Echo snippet** (from `examples/udp_echo_server/`):
 ```c
