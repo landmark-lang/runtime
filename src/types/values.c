@@ -137,8 +137,8 @@ lmk_Array lm_args(const lmk_Environment *env) {
   return a;
 }
 
-// A cell is address-stable. Tombstones stay reserved until the last
-// reachable alias disappears, even for a pointer to an interior field.
+// Cells never move. A deleted address stays reserved until its entire
+// arena retires, including when a stale alias escapes through a field.
 void *lm_cell(size_t size, int type, bool writable) {
   void *cell = lmk_chunk_alloc(lm_destination(),size,type);
   lmk_alloc_getChunk(cell)->readOnly = !writable;
@@ -191,7 +191,12 @@ void lm_delete(void *ptr) {
     c->ownedRef=false;
     drop(ptr);
   }
-  lmk_chunk_dealloc(c->lifetime, ptr);
+  // Keep the range for ownership barriers while hiding the address
+  // from all reads, writes, reflection and erased-pointer recovery.
+  c->ownedRef=false;
+  c->invalidated=true;
+  c->lifetime->length--;
+  c->lifetime->size-=c->$size;
 }
 void *lm_move(void *ptr, lmk_Lifetime *target) {
   lmk_Chunk *c = owned(ptr);

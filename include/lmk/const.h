@@ -408,6 +408,7 @@ typedef struct LMK_CACHE_ALIGNED __lmk_Chunk {
     lmk_destructor valueDrop; /* delete, move or final arena release */
     unsigned refLocks;
     bool ownedRef;
+    bool invalidated; /* deleted Ref storage remains reserved until arena release */
     bool readOnly;
 } lmk_Chunk;
 
@@ -1003,6 +1004,8 @@ void lmk_lifetime_unpin(lmk_Lifetime* lifetime);
 uint8_t lmk_lifetime_canRelease(lmk_Lifetime* lifetime);
 lmk_Chunk* lmk_lifetime_resolve_chunk(lmk_Lifetime* lifetime, const void* ptr, uint8_t allowSubChunk);
 lmk_Chunk* lmk_alloc_resolve_chunk(const void* address);
+/* Ownership barriers also recognize a deleted alias. Never dereference it. */
+lmk_Chunk* lmk_alloc_resolve_storage(const void* address);
 lmk_Chunk* lmk_mem_alloc(size_t size, int type);
 void lmk_arena_deallocate(lmk_Arena* arena);
 lmk_Chunk* lmk_arena_allocChunk(lmk_Arena* arena, size_t size, int type);

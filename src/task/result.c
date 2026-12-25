@@ -64,6 +64,17 @@ static void run(lmk_Task *task, void *data) {
     publish_waiters(result);
     // The scheduler retains the submission lifetime through publication.
     lm_region_release(result->region);
+    // The scheduler pin can be the final owner of an abandoned submission.
+    // Release it while the producer can still suspend in a value destructor.
+    // Nothing below this point may access the published result again.
+    lmk_Lifetime *submission=task->localLifetime;
+    task->localLifetime=NULL;
+    task->landmarkHandle=NULL;
+    task->awaitError=NULL;
+    task->exception=NULL;
+    task->propagating=false;
+    atomic_store(&task->exceptionFlag,false);
+    lmk_lifetime_unpin(submission);
     lmk_task_complete(task);
 }
 
@@ -382,8 +393,10 @@ int lm_wait_request(lmk_UvRequest *request) {
 
 static void delay(void *capture, void *storage) {
     lmk_Task *task = current();
-    lmk_Context ctx = {.staticLifetime = __static, .localLifetime = task->localLifetime,
-                       .objectLifetime = task->objectLifetime};
+    // A native timer borrows no Landmark data. The scheduler holds the
+    // result until publication. A later uv_close must only unpin scratch
+    // memory, since it runs outside any resumable Landmark stack.
+    lmk_Context ctx = {.staticLifetime = __static};
     // A one-shot timer remains pinned until libuv has closed its handle,
     // which can be after the waiting task has resumed.
     lmk_Lifetime *scratch=lmk_lifetime_new(task->runtime->owner);

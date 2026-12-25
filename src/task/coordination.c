@@ -319,7 +319,7 @@ int64_t lm_monotonic_ms(void) { return (int64_t)(uv_hrtime() / 1000000); }
 
 /* The event loop cannot take a blocking OS mutex around user code. Pass
  * ownership directly to the oldest waiter before scheduling it, so a new
- * arrival cannot steal the permit. The waiter roots the lock across park. */
+ * arrival cannot steal the permit. The waiting frame retains the lock across park. */
 struct lm_Mutex {
   lmk_Runtime *loop;
   lmk_Task *owner, *head, *tail;

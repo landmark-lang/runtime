@@ -70,7 +70,7 @@ The cooperative scheduler and libuv worker pool have different ownership rules. 
 
 - `src/task/result.c` separates reserving a result from starting its producer. A queued group child can be cancelled before it has a stack. Only one path publishes its result and releases its pin.
 - `src/task/coordination.c` implements bounded groups, cancellation sources, task deadlines and FIFO mutex handoff. A cancelled join still runs its drain. A normal await never gives the waiter ownership of a shared dependency.
-- `src/task/worker.c` submits isolated work with `uv_queue_work`. The loop keeps the traced input alive while the worker reads a private copy. Scalar output remains private until the after-work callback. Atomic integers and mutex-protected channel buffers contain no traced edges. The collector must never scan concurrently modified payload bytes.
+- `src/task/worker.c` submits isolated work with `uv_queue_work`. The loop retains the input arena while the worker reads a private copy. Scalar output remains private until the after-work callback. Only the owning loop changes arena dependencies. Workers access shared data through atomic integers and mutex-protected channel buffers.
 - If `uv_cancel` finds an already running worker, its next loop checkpoint observes an atomic request. Both successful and cancelled jobs resume through the same after-work callback. The loop releases native buffers after resumption.
 
 The compiler checks isolated bodies in `src/emitter/worker.rs` and the corresponding expression and call lowering paths. The public Landmark interfaces are in the standard library's `async/task.lmk`, `async/group.lmk` and `async/worker.lmk`.

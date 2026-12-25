@@ -3,7 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Only the loop thread touches task handles and traced storage. The
+/* Only the loop thread touches task handles and arena storage. The
  * worker sees a private copy of its input and a private output buffer.
  * uv's after-work callback is the handoff back to the loop, including
  * when cancellation arrives after a job has started. */
@@ -105,8 +105,7 @@ lm_Task *lm_parallel(lm_TaskWork work, const void *input, size_t inputWidth,
   return lm_spawn(submit, spec, outputWidth);
 }
 
-/* Shared handles have no traced payload. Scanning a mutable integer as a
- * potential pointer would race with a worker, even if it were atomic. */
+/* The loop retains the handle arena. Workers only access the atomic payload. */
 struct lm_Atomic {
   _Atomic int64_t value;
 };

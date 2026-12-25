@@ -150,6 +150,13 @@ lmk_dns_resolve_task(scope, "example.com", "80", null);
 Reflection also provides null-terminated string helpers (`lmk_reflect_get_property_str`, `lmk_reflect_get_method_str`, `lmk_reflect_invoke_method_str`) so callers no longer need to manually pass `strlen(...)` for common lookups.
 
 ## Lifetime Guardrails
+
+ABI 3 allocates generated values in growable linked lifetime arenas. `lm_Frame` belongs to the executing task and restores its parent on every exit. `lm_region_retain` and `lm_region_release` count owners of a whole lifetime. `lm_region_hold` records a typed dependency on storage, including interior addresses. Cyclic dependencies share one count. Only the owning event loop changes this graph.
+
+A task retains the submission arena while queued and running. A separate native scratch arena holds libuv request state until the last callback finishes. Idle I/O objects close when their arena retires. An explicit close remains useful for observing errors and releasing descriptors early.
+
+Set `LMK_ARENA_SIZE=1024` to exercise growth. Set `LMK_ARENA_STATS=1` to report automatic lifetime counts and reserved capacity after global cleanup. The default first block is 12 KiB.
+
 - Request structs and I/O buffers are allocated through `lmk_chunk_alloc(...)`, so they remain arena-backed.
 - `lmk_UvHandleBase` pins its owning lifetime plus the context lifetimes until `lmk_uv_handle_close(...)` finishes.
 - `lmk_UvRequest` pins its request lifetime plus the context lifetimes until the libuv callback fires.
@@ -181,7 +188,7 @@ Arena traversal uses the same padded allocation span (`lmk_chunk_allocation_span
 
 Each `lmk_Lifetime` now maintains a sorted range ledger — a pair of `uintptr_t[]` arrays (`rangeStarts` / `rangeEnds`) allocated independently of the arena so that the ledger is never affected by arena growth.  Every `lmk_chunk_alloc` call inserts the chunk's half-open user-data interval `[start, start+size)` into the ledger in O(log N) time via binary-search insertion, and every move/remove/deallocation path removes or transfers the same interval so the ledger never goes stale.
 
-At lifetime teardown the ledger arrays are freed before the arena is released, keeping the two allocation layers cleanly separated.
+Lifetime teardown unregisters the ledger, frees the arena blocks and releases the ledger arrays.
 
 **Chunk validity check** (`lmk_lifetime_contains`):
 

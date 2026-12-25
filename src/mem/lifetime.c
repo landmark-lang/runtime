@@ -560,10 +560,10 @@ uint8_t lmk_lifetime_contains(lmk_Lifetime* lifetime, const void* ptr, uint8_t a
         return false;
     }
 
-    return __lmk_lifetime_ledger_find_index(lifetime, (uintptr_t)ptr, allowSubChunk, null, null) >= 0;
+    return lmk_lifetime_resolve_chunk(lifetime,ptr,allowSubChunk)!=NULL;
 }
 
-lmk_Chunk* lmk_lifetime_resolve_chunk(lmk_Lifetime* lifetime, const void* ptr, uint8_t allowSubChunk) {
+static lmk_Chunk* storage(lmk_Lifetime* lifetime, const void* ptr, uint8_t allowSubChunk) {
     uintptr_t start = 0;
     if (__lmk_lifetime_ledger_find_index(lifetime, (uintptr_t)ptr, allowSubChunk, &start, null) < 0) {
         return null;
@@ -573,7 +573,17 @@ lmk_Chunk* lmk_lifetime_resolve_chunk(lmk_Lifetime* lifetime, const void* ptr, u
     return lmk_mem_validate(chunk) ? chunk : null;
 }
 
+lmk_Chunk* lmk_lifetime_resolve_chunk(lmk_Lifetime *lifetime,const void *ptr,uint8_t allowSubChunk){
+    lmk_Chunk *c=storage(lifetime,ptr,allowSubChunk);
+    return c && !c->invalidated ? c : NULL;
+}
+
 lmk_Chunk* lmk_alloc_resolve_chunk(const void* address) {
+    lmk_Chunk *c=lmk_alloc_resolve_storage(address);
+    return c && !c->invalidated ? c : NULL;
+}
+
+lmk_Chunk* lmk_alloc_resolve_storage(const void* address) {
     if (is_undefined(address)) {
         return null;
     }
@@ -592,7 +602,7 @@ lmk_Chunk* lmk_alloc_resolve_chunk(const void* address) {
             continue;
         }
 
-        lmk_Chunk* chunk = lmk_lifetime_resolve_chunk(lifetime, address, true);
+        lmk_Chunk* chunk = storage(lifetime, address, true);
         if (is_not_undefined(chunk)) {
             uv_mutex_unlock(&lifetimeRegistryLock);
             return chunk;
