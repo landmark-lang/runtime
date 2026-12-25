@@ -1,5 +1,5 @@
 #include <stdbool.h>
-#include <lmk/const.h>
+#include <lmk/values.h>
 
 /**
  * The external main function that the Landmark function would call to actually start running the user's code. Everything
@@ -44,9 +44,7 @@ int main(int argc, char** args) {
     __static->thread = $mainThread;
     $typeTable = __lmk_chunk_alloc(sizeof(lmk_TypeTable));
 
-    // Replace the allocators we have here with what is actually correct.
-    uv_replace_allocator(&__lmk_chunk_alloc, &__lmk_chunk_realloc, &__lmk_chunk_calloc, &__lmk_chunk_dealloc);
-
+    // Keep libuv on its own allocator across initialization and shutdown.
     // Configure the runtime arguments...
     args = uv_setup_args(argc, args);
 
@@ -72,7 +70,7 @@ int main(int argc, char** args) {
     // through the standard task suspension mechanism.
     // ---------------------------------------------------------------
     lmk_Environment* env = __lmk_env_init(args);
-    lmk_task_spawn(
+    lmk_task_spawn_resumable(
         $mainThread->runtime,
         __lmk_run_main_as_task,
         env,
@@ -83,6 +81,9 @@ int main(int argc, char** args) {
     // Delegate control to the libuv event loop.  uv_run blocks until
     // all handles are closed and the Queue Wake Lock is released.
     int result = uv_run($mainThread->eventLoop, UV_RUN_DEFAULT);
+    if ($mainThread->runtime->schedulerState.pendingResults) {
+        lm_fail("Event loop stopped with unfinished Landmark tasks");
+    }
     __lmk_runtime_invoke_on_exit($mainThread, result);
 
     // After running the event loop, clean up all memory that was allocated while it was still up and running.

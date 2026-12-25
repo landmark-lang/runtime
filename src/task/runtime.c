@@ -1,4 +1,19 @@
-#include <lmk/const.h>
+#include <lmk/values.h>
+#include <stdlib.h>
+
+#if defined(__has_feature)
+# if __has_feature(address_sanitizer)
+#  define LMK_ASAN 1
+# endif
+#endif
+#if defined(LMK_ASAN) || defined(__SANITIZE_ADDRESS__)
+#include <sanitizer/common_interface_defs.h>
+#define START_SWITCH(slot, base, size) __sanitizer_start_switch_fiber(slot, base, size)
+#define END_SWITCH(slot, base, size) __sanitizer_finish_switch_fiber(slot, base, size)
+#else
+#define START_SWITCH(slot, base, size) ((void)0)
+#define END_SWITCH(slot, base, size) ((void)0)
+#endif
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -29,7 +44,7 @@ static atomic_uchar $taskPoolLockReady = false;
 static lmk_GlobalTaskQueue $globalQueue = {0};
 static __thread lmk_Runtime* $coopRuntime = null;
 static __thread lmk_Task* $coopTask = null;
-static const size_t $taskStackSize = (64 * 1024);
+static const size_t $taskStackSize = (256 * 1024);
 
 static void __lmk_runtime_handle_unhandled_error(lmk_Runtime* runtime, lmk_Task* task) {
     if (is_undefined(runtime) || is_undefined(task) || is_undefined(task->exception)) {
@@ -216,7 +231,11 @@ static lmk_Task* __lmk_runtime_local_pop(lmk_Runtime* runtime) {
 
 static lmk_Task* __lmk_runtime_local_steal(lmk_Runtime* runtime) {
     uv_mutex_lock(&runtime->schedulerState.localLock);
-    lmk_Task* task = __lmk_task_queue_pop_tail(&runtime->schedulerState.localHead, &runtime->schedulerState.localTail);
+    /* A saved C stack contains thread-local scheduler and libuv state. */
+    lmk_TaskNode* tail = runtime->schedulerState.localTail;
+    lmk_Task* task = tail && !tail->task->resumable && !tail->task->contextInitialized
+        ? __lmk_task_queue_pop_tail(&runtime->schedulerState.localHead, &runtime->schedulerState.localTail)
+        : null;
     if (is_not_undefined(task)) {
         atomic_fetch_sub_explicit(&runtime->schedulerState.localSize, 1, memory_order_release);
     }
@@ -366,17 +385,33 @@ static uint8_t __lmk_runtime_on_task_post_execute(lmk_Runtime* runtime, lmk_Task
     return true;
 }
 
+/* Return control to the scheduler on the same OS thread. A parked call
+ * resumes here. A completed callback abandons its stack permanently. */
+static void __lmk_switch_to_scheduler(lmk_Task* task, bool finished) {
+    lmk_RuntimeSchedulerState* state = &task->runtime->schedulerState;
+    START_SWITCH(finished ? NULL : &task->sanitizerStack, state->schedulerBottom, state->schedulerSize);
+    if (swapcontext(&task->context, &state->schedulerContext) < 0 || finished) abort();
+    END_SWITCH(task->sanitizerStack, &state->schedulerBottom, &state->schedulerSize);
+}
+
 static void __lmk_runtime_task_trampoline(void) {
     lmk_Task* task = $coopTask;
     if (is_undefined(task)) {
         return;
     }
 
-    if (likely(is_not_undefined(task->callback))) {
+    END_SWITCH(task->sanitizerStack, &task->runtime->schedulerState.schedulerBottom,
+               &task->runtime->schedulerState.schedulerSize);
+    if (task->callback) {
         task->callback(task, task->data);
     } else {
         lmk_task_complete(task);
     }
+    /* Native state-machine callbacks can return blocked. On their next
+     * dispatch they require a fresh entry, unlike a parked C stack. */
+    task->contextInitialized = false;
+    task->sanitizerStack = NULL;
+    __lmk_switch_to_scheduler(task, true);
 }
 
 static void __lmk_runtime_prepare_task_context(lmk_Runtime* runtime, lmk_Task* task) {
@@ -385,8 +420,8 @@ static void __lmk_runtime_prepare_task_context(lmk_Runtime* runtime, lmk_Task* t
     }
 
     task->stackSize = $taskStackSize;
-    task->stack = (uint8_t*)lmk_chunk_alloc(__static, task->stackSize, lmk_TypeRunnable);
-    getcontext(&task->context);
+    if (!task->stack) task->stack = lmk_libc_malloc(task->stackSize);
+    if (getcontext(&task->context) < 0) abort();
     task->context.uc_link = &runtime->schedulerState.schedulerContext;
     task->context.uc_stack.ss_sp = task->stack;
     task->context.uc_stack.ss_size = task->stackSize;
@@ -412,7 +447,9 @@ static void __lmk_runtime_run_task_coop(lmk_Runtime* runtime, lmk_Task* task) {
 
     $coopRuntime = runtime;
     $coopTask = task;
-    swapcontext(&runtime->schedulerState.schedulerContext, &task->context);
+    START_SWITCH(&runtime->schedulerState.sanitizerStack, task->stack, task->stackSize);
+    if (swapcontext(&runtime->schedulerState.schedulerContext, &task->context) < 0) abort();
+    END_SWITCH(runtime->schedulerState.sanitizerStack, NULL, NULL);
     $coopTask = null;
     $coopRuntime = null;
 
@@ -475,7 +512,7 @@ static void __lmk_runtime_scheduler_tick(uv_idle_t* handle) {
         runtime->schedulerState.executionBudgetUsed += 1;
 
         size_t queueDepth = atomic_load_explicit(&runtime->schedulerState.runnableCount, memory_order_acquire) + 1;
-        if (queueDepth == 1) {
+        if (queueDepth == 1 && !task->resumable && !task->contextInitialized) {
             __lmk_runtime_run_task_fast(task);
         } else {
             __lmk_runtime_run_task_coop(runtime, task);
@@ -606,7 +643,7 @@ void lmk_task_release(lmk_Task* task) {
 
     __lmk_task_pool_ensure_lock();
     if (is_not_undefined(task->stack)) {
-        lmk_chunk_dealloc(__static, task->stack);
+        lmk_libc_free(task->stack);
         task->stack = null;
     }
     memset(task, 0, sizeof(lmk_Task));
@@ -672,9 +709,11 @@ void lmk_runtime_enqueue(lmk_Runtime* runtime, lmk_Task* task) {
     LMK_BENCH_INC($runtimeBench.enqueueCount);
 }
 
-lmk_Task* lmk_task_spawn(lmk_Runtime* runtime, lmk_TaskCallback callback, void* data, lmk_Lifetime* localLifetime, lmk_Lifetime* objectLifetime) {
+static lmk_Task* __lmk_spawn(lmk_Runtime* runtime, lmk_TaskCallback callback, void* data,
+                             lmk_Lifetime* localLifetime, lmk_Lifetime* objectLifetime, bool resumable) {
     LMK_BENCH_BEGIN(spawnStart);
     lmk_Task* task = lmk_task_alloc();
+    task->resumable = resumable;
     task->callback = callback;
     task->data = data;
     task->localLifetime = localLifetime;
@@ -686,6 +725,27 @@ lmk_Task* lmk_task_spawn(lmk_Runtime* runtime, lmk_TaskCallback callback, void* 
     LMK_BENCH_END($runtimeBench.spawnNs, spawnStart);
     LMK_BENCH_INC($runtimeBench.spawnCount);
     return task;
+}
+
+lmk_Task* lmk_task_spawn(lmk_Runtime* rt, lmk_TaskCallback cb, void* data, lmk_Lifetime* local, lmk_Lifetime* object) {
+    return __lmk_spawn(rt, cb, data, local, object, false);
+}
+
+lmk_Task* lmk_task_spawn_resumable(lmk_Runtime* rt, lmk_TaskCallback cb, void* data, lmk_Lifetime* local, lmk_Lifetime* object) {
+    if (!rt || !__lmk_runtime_on_owner_thread(rt)) lm_fail("Cannot create a continuation on a foreign event loop");
+    return __lmk_spawn(rt, cb, data, local, object, true);
+}
+
+/* The caller has already registered exactly one wakeup source. Parking
+ * hands control to libuv without adding the task to the runnable queue. */
+void lmk_task_park(void) {
+    if (!$coopTask || !$coopTask->resumable) lm_fail("No resumable task to park");
+    $coopTask->state = lmk_TaskBlocked;
+    __lmk_switch_to_scheduler($coopTask, false);
+}
+
+lmk_Task* lmk_task_current(void) {
+    return $coopTask;
 }
 
 void lmk_task_complete(lmk_Task* task) {
@@ -737,8 +797,20 @@ void lmk_task_raise_error(lmk_Task* task, lmk_Lifetime* lifetime, const char* co
     atomic_store_explicit(&task->exceptionFlag, true, memory_order_release);
 }
 
+bool lm_task_should_cancel(void) {
+    lmk_Task *task = lmk_task_current();
+    return is_not_undefined(task) && task->cancellationRequested;
+}
+
 void lmk_task_yield(void) {
     if (is_undefined($coopRuntime) || is_undefined($coopTask) || $coopTask->contextFastPath) {
+        return;
+    }
+
+    if ($coopTask->cancellationRequested) {
+        $coopTask->executionBudget = $coopRuntime->schedulerState.executionBudget;
+        $coopTask->contextYielded = true;
+        __lmk_switch_to_scheduler($coopTask, false);
         return;
     }
 
@@ -752,7 +824,7 @@ void lmk_task_yield(void) {
 
     $coopTask->executionBudget = $coopRuntime->schedulerState.executionBudget;
     $coopTask->contextYielded = true;
-    swapcontext(&$coopTask->context, &$coopRuntime->schedulerState.schedulerContext);
+    __lmk_switch_to_scheduler($coopTask, false);
 }
 
 void landmark_task_yield(void) {

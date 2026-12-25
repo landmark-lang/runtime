@@ -133,14 +133,14 @@ static void sleep_task_cb(lmk_Task* task, void* raw) {
          * loop started).  This lets us print accurate elapsed times.
          */
         uint64_t startMs = uv_now(d->env->thread->eventLoop);
-        char timeBuf[32];
+        char timeBuf[96];
         int timeLen = snprintf(timeBuf, sizeof(timeBuf),
                                "[T%zums] Task %s",
                                (size_t)startMs, d->label);
 
         lmk_console_print(d->env->thread, timeBuf, (size_t)timeLen);
-        lmk_console_println(d->env->thread,
-                            " — sleeping...", 14);
+        static const char sleeping[] = " — sleeping...";
+        lmk_console_println(d->env->thread, sleeping, sizeof(sleeping) - 1);
 
         /*
          * LANDMARK_TASK_SLEEP: the high-level sleep API.
@@ -189,7 +189,7 @@ static void sleep_task_cb(lmk_Task* task, void* raw) {
      * Then we print the completion message and finish.
      */
     uint64_t nowMs = uv_now(d->env->thread->eventLoop);
-    char outBuf[64];
+    char outBuf[128];
     int outLen = snprintf(outBuf, sizeof(outBuf),
                           "[T%zums] Task %s — DONE (slept %zums)",
                           (size_t)nowMs, d->label, (size_t)d->ms);
@@ -229,11 +229,10 @@ void lmk_main(lmk_Environment* env) {
     lmk_Lifetime* local =
         lmk_lifetime_newClass(env->thread, lmk_LifetimeLocal, __static);
 
-    lmk_console_println(env->thread,
-        "=== Landmark Non-Blocking Timers Example ===", 45);
-
-    lmk_console_println(env->thread,
-        "Spawning tasks: A(300ms), B(100ms), C(500ms)...", 48);
+    static const char title[] = "=== Landmark Non-Blocking Timers Example ===";
+    static const char summary[] = "Spawning tasks: A(300ms), B(100ms), C(500ms)...";
+    lmk_console_println(env->thread, title, sizeof(title) - 1);
+    lmk_console_println(env->thread, summary, sizeof(summary) - 1);
 
     /*
      * STEP 2 — Spawn three concurrent tasks.

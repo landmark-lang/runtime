@@ -33,8 +33,8 @@
 #define undefined null
 #define is_undefined(p) (p == null)
 #define is_not_undefined(p) (p != null)
-#define true (1)
-#define false (0)
+#include <stdbool.h>
+#include <stdlib.h>
 #define mut
 #define Nullable
 #define final
@@ -357,7 +357,7 @@ typedef struct __lmk_Arena {
  * The user-data region immediately follows this header in memory; use lmk_chunk_data(chunk) to obtain its address rather than storing a
  * redundant pointer inside the header itself.
  */
-typedef struct __attribute__((aligned(__alignof__(max_align_t)))) __lmk_Chunk {
+typedef struct LMK_CACHE_ALIGNED __lmk_Chunk {
     /**
      * First magic byte. This is the first of the bytes used to validate if a given chunk of memory is actually allocated by the Landmark
      * runtime. I mean, if it isn't, we do not want anybody to be able to free it, right?
@@ -405,6 +405,9 @@ typedef struct __attribute__((aligned(__alignof__(max_align_t)))) __lmk_Chunk {
      * base. Which has that onDestroy function.
      */
     lmk_destructor deallocator;
+    unsigned refLocks;
+    bool ownedRef;
+    bool readOnly;
 } lmk_Chunk;
 
 _Static_assert(offsetof(lmk_Chunk, lifetime) % _Alignof(void*) == 0,
@@ -415,7 +418,8 @@ _Static_assert(sizeof(lmk_Chunk) % _Alignof(max_align_t) == 0,
                "lmk_Chunk header size must preserve user-data alignment.");
 
 inline static size_t lmk_chunk_allocation_span(size_t payloadSize) {
-    const size_t alignment = _Alignof(max_align_t);
+    const size_t alignment = _Alignof(lmk_Chunk);
+    if (payloadSize > SIZE_MAX - sizeof(lmk_Chunk) - (alignment - 1)) abort();
     return (sizeof(lmk_Chunk) + payloadSize + (alignment - 1)) & ~(alignment - 1);
 }
 
@@ -647,11 +651,17 @@ typedef struct __lmk_Thread {
      */
     struct __lmk_LandmarkTTYStream* stdErr;
 
+    /** Serialize redirected console writes on this event loop. */
+    struct __lmk_FileWrite* writeHead;
+    struct __lmk_FileWrite* writeTail;
+
     /**
      * Structured uncaught error captured at thread-level.
      */
     lmk_LandmarkError* uncaught_error;
 } lmk_Thread;
+
+typedef struct lm_Task lm_Task;
 
 /**
  * This is fair to be honest.
@@ -706,6 +716,12 @@ typedef struct LMK_CACHE_ALIGNED __lmk_Task {
      * Cooperative scheduling context and state for CPU-bound yielding.
      */
     ucontext_t context;
+    /* A stackful task belongs to the event loop that created its context.
+     * The task it awaits owns the wakeup until it publishes its result. */
+    uint8_t resumable;
+    struct __lmk_Task* waitingFor;
+    struct __lmk_Task* nextWaiter;
+    void* sanitizerStack;
     uint8_t contextInitialized;
     uint8_t contextFastPath;
     uint8_t contextYielded;
@@ -715,6 +731,13 @@ typedef struct LMK_CACHE_ALIGNED __lmk_Task {
      */
     size_t stackSize;
     uint8_t* stack;
+
+    struct __lmk_Task* prevWaiter;
+    struct lm_Task* waitingHandle;
+    struct lm_Task* landmarkHandle;
+    void* waitResource;
+    uint8_t cancellationRequested;
+    uint8_t cancellationWakeQueued;
 } lmk_Task;
 
 typedef struct __lmk_FrameCapture {
@@ -759,6 +782,10 @@ typedef struct LMK_CACHE_ALIGNED __lmk_RuntimeSchedulerState {
     lmk_TaskNode* localTail;
     lmk_Task* currentTask;
     ucontext_t schedulerContext;
+    void* sanitizerStack;
+    const void* schedulerBottom;
+    size_t schedulerSize;
+    size_t pendingResults;
     atomic_size_t runnableCount;
 } lmk_RuntimeSchedulerState;
 
@@ -891,6 +918,8 @@ typedef struct __lmk_Environment {
     /**
      * The arguments this environment were probably started with.
      */
+    size_t argc;
+    char **argv;
 } lmk_Environment;
 
 /**
@@ -1142,6 +1171,10 @@ void lmk_runtime_init(lmk_Runtime* runtime, uv_loop_t* loop, size_t budget);
 void lmk_runtime_shutdown(lmk_Runtime* runtime);
 void lmk_runtime_enqueue(lmk_Runtime* runtime, lmk_Task* task);
 lmk_Task* lmk_task_spawn(lmk_Runtime* runtime, lmk_TaskCallback callback, void* data, lmk_Lifetime* localLifetime, lmk_Lifetime* objectLifetime);
+/* Stackful tasks retain their current call chain across yield and park. */
+lmk_Task* lmk_task_spawn_resumable(lmk_Runtime*, lmk_TaskCallback, void*, lmk_Lifetime*, lmk_Lifetime*);
+lmk_Task* lmk_task_current(void);
+void lmk_task_park(void);
 void lmk_task_complete(lmk_Task* task);
 void lmk_task_pool_init(size_t blockSize);
 void lmk_task_pool_deinit(void);
@@ -1167,6 +1200,7 @@ lmk_Completer* lmk_completer_new(lmk_Lifetime* lifetime, lmk_CompleterPoll poll,
 void lmk_completer_destroy(lmk_Lifetime* lifetime, lmk_Completer* completer);
 void lmk_completer_yield(lmk_Completer* completer, void* value);
 void lmk_completer_resolve(lmk_Completer* completer, void* value);
+void lmk_uv_request_cancel(lmk_UvRequest* request);
 uint8_t lmk_completer_poll(lmk_Completer* completer, lmk_Task* task);
 lmk_Task* lmk_task_spawn_completer(lmk_Runtime* runtime, lmk_Completer* completer, void* data, lmk_Lifetime* localLifetime, lmk_Lifetime* objectLifetime);
 
@@ -1342,5 +1376,7 @@ inline static uint8_t lmk_alloc_validate(void* address) {
 inline static lmk_Chunk* lmk_alloc_getChunk(void* address) {
     return lmk_alloc_resolve_chunk(address);
 }
+
+typedef struct lm_Task lm_Task;
 
 #endif  // __std_lmk_runtime

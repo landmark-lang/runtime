@@ -11,7 +11,7 @@ incdir = include_directories(['include', '/usr/local/include/'])
 
 # These arguments are only used to build the shared library
 # not the executables that use the library.
-lib_args = ['-DBUILDING_MESON_LIBRARY', '-Wall', '-g', '-lstatic', '-pthread']
+lib_args = ['-DBUILDING_MESON_LIBRARY', '-Wall', '-g', '-pthread']
 
 # To resolve our libraries.
 lib_path = meson.current_source_dir() / 'lib'
@@ -44,10 +44,13 @@ sources = [
     # For async operations and tasks.
     'src/task/thread.c',
     'src/task/runtime.c',
+    'src/task/result.c',
 
     # For types and type management
     'src/types/reflect.c',
     'src/types/string.c',
+    'src/types/values.c',
+    'src/types/regex.c',
 
     # Linking entry point.
     'src/entry.c',
@@ -70,7 +73,7 @@ lmk_rt = static_library(
 # -------------------------------------------------------------------------
 
 example_args      = ['-Wall', '-g', '-pthread']
-example_link_args = ['-no-pie']
+example_link_args = []
 example_deps = [libuv]
 
 executable(
@@ -113,7 +116,7 @@ executable(
     dependencies : example_deps,
 )
 
-executable(
+timers_example = executable(
     'example_non_blocking_timers',
     'examples/non_blocking_timers/main.c',
     c_args : example_args,
@@ -121,4 +124,23 @@ executable(
     include_directories : incdir,
     link_with : lmk_rt,
     dependencies : example_deps,
+)
+
+values_test = executable('test_values', 'tests/values.c',
+    include_directories : incdir,
+    link_with : lmk_rt,
+    dependencies : example_deps,
+)
+test('runtime values', values_test)
+
+tasks_test = executable('test_tasks', 'tests/tasks.c',
+    include_directories : incdir,
+    link_with : lmk_rt,
+    dependencies : example_deps,
+)
+test('task continuations', tasks_test, timeout : 15)
+
+test('native timers and redirected output', find_program('python3'),
+    args : [files('tests/timers.py'), timers_example],
+    timeout : 25,
 )

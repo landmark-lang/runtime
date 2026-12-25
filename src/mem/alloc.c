@@ -1,5 +1,6 @@
 #include <lmk/const.h>
 #include <stdlib.h>
+#include <string.h>
 
 /* Forward declaration for the range-ledger helper defined in lifetime.c */
 void __lmk_lifetime_ledger_insert(lmk_Lifetime* lifetime, uintptr_t start, uintptr_t end);
@@ -7,7 +8,7 @@ void __lmk_lifetime_ledger_remove(lmk_Lifetime* lifetime, uintptr_t start, uintp
 
 void* lmk_chunk_alloc(lmk_Lifetime* lifetime, size_t size, int type) {
     if (is_undefined(lifetime) || !atomic_load_explicit(&lifetime->alive, memory_order_acquire)) {
-        lmk_runtime_panic($mainThread, __lmk_string_new("Cannot allocate memory in an inactive lifetime.", 46, false));
+        lmk_runtime_panic($mainThread, __lmk_string_new("Cannot allocate memory in an inactive lifetime.", 47, false));
     }
 
     if (is_undefined(lifetime->arena)) {
@@ -47,7 +48,7 @@ void* lmk_chunk_alloc(lmk_Lifetime* lifetime, size_t size, int type) {
 void lmk_chunk_dealloc(lmk_Lifetime* lifetime, void* mem) {
     //? If the lifetime is no longer allocated... we basically do this to fix the libuv postoperation cleanup
     //? bugs with memory management.
-    if (is_undefined(lifetime)) {
+    if (is_undefined(lifetime) || !mem) {
         return;
     }
 
@@ -55,8 +56,9 @@ void lmk_chunk_dealloc(lmk_Lifetime* lifetime, void* mem) {
     lmk_Chunk* chunk = lmk_alloc_getChunk(mem);
 
     //! If this does not come from the lifetime you want to remove it from...
-    if (chunk->lifetime != lifetime) {
+    if (!chunk || chunk->lifetime != lifetime || lmk_chunk_data(chunk) != mem) {
         lmk_runtime_panic(lifetime->thread, __lmk_string_new("Unable to remove a reference from a lifetime which does not own it.", 67, false));
+        return;
     }
 
     __lmk_lifetime_ledger_remove(lifetime,
@@ -83,6 +85,11 @@ void lmk_chunk_dealloc(lmk_Lifetime* lifetime, void* mem) {
 
     chunk->next = null;
     chunk->previous = null;
+    if (chunk->deallocator) {
+        lmk_destructor drop = chunk->deallocator;
+        chunk->deallocator = NULL;
+        drop(mem);
+    }
 
     // Arena-backed memory is released in bulk at lifetime teardown.
 }
@@ -92,5 +99,8 @@ void lmk_libc_free(void* chunk) {
 }
 
 void* lmk_libc_malloc(size_t size) {
-    return calloc(1, size);
+    // Arenas and task pool blocks both contain cache-aligned records.
+    void *ptr;
+    if (posix_memalign(&ptr, LMK_CACHELINE_SIZE, size ? size : 1)) abort();
+    return memset(ptr, 0, size);
 }

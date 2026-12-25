@@ -50,7 +50,7 @@ static void __lmk_thread_appendToList(lmk_Thread* thread) {
     if ($threadCount >= $threadCapacity) {
         if ($threadCapacity > (SIZE_MAX / 2)) {
             uv_mutex_unlock(&$threadListLock);
-            lmk_runtime_panic($mainThread, __lmk_string_new("Thread list capacity overflow detected.", 40, false));
+            lmk_runtime_panic($mainThread, __lmk_string_new("Thread list capacity overflow detected.", 39, false));
         }
         $threadCapacity = $threadCapacity * 2;
 

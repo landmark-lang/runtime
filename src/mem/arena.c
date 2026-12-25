@@ -51,8 +51,7 @@ static void lmk_arena_destroy(lmk_Arena *arena) {
 
         //? We have encountered freed up arena memory. So, do something about it.
         if (!lmk_mem_validate(data)) {
-            cursor += 1;
-            continue;
+            abort(); // Corrupt header: scanning payload bytes as chunks is unsafe.
         }
 
         //? This is fine.
@@ -77,7 +76,7 @@ lmk_Chunk *lmk_arena_allocChunk(lmk_Arena *arena, size_t size, int type) {
     const size_t required = lmk_chunk_allocation_span(size);
 
     // While there is still more space to be given...
-    while (current->capacity < current->size + required) {
+    while (required > current->capacity - current->size) {
         //? If this is null...
         if (is_undefined(current->next)) {
             current = lmk_arena_makeChild(arena, required);
@@ -133,7 +132,8 @@ void *lmk_arena_realloc(lmk_Arena *arena, void *mem, size_t size) {
     }
 
     //? Since we can be fine...
-    void *result = lmk_arena_alloc(arena, size, chunk->$type);
+    void *result = chunk->lifetime ? lmk_chunk_alloc(chunk->lifetime, size, chunk->$type)
+                                  : lmk_arena_alloc(arena, size, chunk->$type);
     size_t copySize = chunk->$size < size ? chunk->$size : size;
     memcpy(result, lmk_chunk_data(chunk), copySize);
 

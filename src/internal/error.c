@@ -3,8 +3,18 @@
 #include <stdio.h>
 #include <string.h>
 
-void* lmk$onPanic(void* optional_receiver, lmk_Context parent_context, ...) __attribute__((weak));
-void* lmk$onExit(void* optional_receiver, lmk_Context parent_context, ...) __attribute__((weak));
+// Darwin requires definitions for optional hooks at static link time.
+// Strong definitions emitted by the compiler override these defaults.
+__attribute__((weak)) void* lmk$onPanic(void* receiver, lmk_Context context, ...) {
+    (void)receiver;
+    (void)context;
+    return NULL;
+}
+__attribute__((weak)) void* lmk$onExit(void* receiver, lmk_Context context, ...) {
+    (void)receiver;
+    (void)context;
+    return NULL;
+}
 
 static void __lmk_thread_dumpCallStack(lmk_CallStack* stack) {
     if (is_undefined(stack) || stack->current == (size_t)-1) {
@@ -44,19 +54,11 @@ static lmk_Context __lmk_hook_context_for_thread(lmk_Thread* thread) {
 }
 
 void __lmk_runtime_invoke_on_panic(lmk_Thread* thread, lmk_LandmarkError* error) {
-    if (is_undefined(lmk$onPanic)) {
-        return;
-    }
-
     lmk_Context context = __lmk_hook_context_for_thread(thread);
     lmk$onPanic(null, context, thread, error);
 }
 
 void __lmk_runtime_invoke_on_exit(lmk_Thread* thread, int exitCode) {
-    if (is_undefined(lmk$onExit)) {
-        return;
-    }
-
     lmk_Context context = __lmk_hook_context_for_thread(thread);
     lmk$onExit(null, context, thread, (void*)(intptr_t)exitCode);
 }

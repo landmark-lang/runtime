@@ -161,9 +161,7 @@ static void __lmk_uv_on_handle_closed(uv_handle_t* handle) {
 }
 
 static void __lmk_uv_cancel_pending(lmk_UvRequest* request) {
-    if (is_not_undefined(request)) {
-        __lmk_uv_request_finish(request, UV_ECANCELED, 0);
-    }
+    lmk_uv_request_cancel(request);
 }
 
 static size_t __lmk_uv_sockaddr_size(const struct sockaddr* address) {
@@ -1060,4 +1058,13 @@ int lmk_uv_handle_close(lmk_UvHandleBase* handle) {
     __lmk_uv_cancel_pending(handle->pendingEvent);
     uv_close(handle->handle, __lmk_uv_on_handle_closed);
     return 0;
+}
+
+void lmk_uv_request_cancel(lmk_UvRequest* request) {
+    if (is_not_undefined(request)) {
+        __lmk_uv_request_finish(request, UV_ECANCELED, 0);
+        if (request->kind == lmk_UvRequestTimer && is_not_undefined(request->handleOwner)) {
+            lmk_uv_handle_close(request->handleOwner);
+        }
+    }
 }

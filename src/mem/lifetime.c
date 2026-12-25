@@ -38,16 +38,11 @@ static size_t getArenaSize() {
     return value;
 }
 
-static void __lmk_lifetime_registry_ensure(void) {
-    uint8_t expected = false;
-    if (atomic_compare_exchange_strong_explicit(
-            &lifetimeRegistryReady,
-            &expected,
-            true,
-            memory_order_acq_rel,
-            memory_order_relaxed)) {
-        uv_mutex_init(&lifetimeRegistryLock);
-    }
+static uv_once_t registryOnce = UV_ONCE_INIT;
+static void init_registry(void) {
+    if (uv_mutex_init(&lifetimeRegistryLock)) abort();
+    arenaSize = getArenaSize();
+    atomic_store_explicit(&lifetimeRegistryReady, true, memory_order_release);
 }
 
 static void __lmk_lifetime_registry_register(lmk_Lifetime* lifetime) {
@@ -55,7 +50,6 @@ static void __lmk_lifetime_registry_register(lmk_Lifetime* lifetime) {
         return;
     }
 
-    __lmk_lifetime_registry_ensure();
     uv_mutex_lock(&lifetimeRegistryLock);
 
     if (lifetimeRegistryCount >= lifetimeRegistryCapacity) {
@@ -67,7 +61,7 @@ static void __lmk_lifetime_registry_register(lmk_Lifetime* lifetime) {
         if (is_undefined(resized)) {
             uv_mutex_unlock(&lifetimeRegistryLock);
             lmk_runtime_panic(lifetime->thread,
-                              __lmk_string_new("Unable to grow the lifetime validation ledger registry.", 59, false));
+                              __lmk_string_new("Unable to grow the lifetime validation ledger registry.", 55, false));
             return;
         }
         lifetimeRegistry = resized;
@@ -168,9 +162,7 @@ lmk_Lifetime* lmk_lifetime_new(lmk_Thread* thread) {
 
 lmk_Lifetime* lmk_lifetime_newClass(lmk_Thread* thread, lmk_LifetimeClass klass, lmk_Lifetime* parent) {
     //? If the arena size is still unknown....
-    if (arenaSize == 0) {
-        arenaSize = getArenaSize();
-    }
+    uv_once(&registryOnce, init_registry);
 
     //? Now, create the lifetime.
     lmk_Lifetime* lifetime = (lmk_Lifetime*)lmk_libc_malloc(sizeof(lmk_Lifetime));
@@ -196,7 +188,7 @@ lmk_Lifetime* lmk_lifetime_newClass(lmk_Thread* thread, lmk_LifetimeClass klass,
     lifetime->rangeCount = 0;
     lifetime->rangeCapacity = 0;
 
-    // Return this one.
+    __lmk_lifetime_registry_register(lifetime);
     return lifetime;
 }
 
@@ -267,9 +259,11 @@ void lmk_lifetime_dealloc(lmk_Lifetime* lifetime) {
     }
 
     if (!lmk_lifetime_canRelease(lifetime)) {
-        lmk_runtime_panic(lifetime->thread, __lmk_string_new("Attempted to deallocate a pinned lifetime while async tasks still reference it.", 78, false));
+        lmk_runtime_panic(lifetime->thread, __lmk_string_new("Attempted to deallocate a pinned lifetime while async tasks still reference it.", 79, false));
+        return;
     }
 
+    __lmk_lifetime_registry_unregister(lifetime);
     atomic_store_explicit(&lifetime->alive, false, memory_order_release);
 
     //? If this was not configured to use arena allocation.
@@ -284,10 +278,9 @@ void lmk_lifetime_dealloc(lmk_Lifetime* lifetime) {
             lifetime->length -= 1;
 
             //* Invoke any configured deallocator for this one.
+            lmk_Chunk* next = chunk->next;
             lmk_mem_dealloc(chunk);
-
-            // Advance.
-            chunk = chunk->next;
+            chunk = next;
         }
     } else {
         lmk_arena_deallocate(lifetime->arena);
@@ -300,7 +293,8 @@ void lmk_lifetime_dealloc(lmk_Lifetime* lifetime) {
     // While child is not null...
     while (is_not_undefined(child)) {
         lmk_Lifetime* next = child->next;
-        // This is fine too.
+        child->next = NULL; // siblings are released by this loop
+        child->group = NULL;
         lmk_lifetime_dealloc(child);
 
         // Move forward afterwards.
@@ -455,7 +449,7 @@ void lmk_lifetime_move(lmk_Lifetime* destination, void* address) {
 }
 
 lmk_Chunk* lmk_mem_alloc(size_t size, int type) {
-    lmk_Chunk* mem = (lmk_Chunk*)lmk_libc_malloc(size + sizeof(lmk_Chunk));
+    lmk_Chunk* mem = (lmk_Chunk*)lmk_libc_malloc(lmk_chunk_allocation_span(size));
 
     // Set the verification parameters we'd be using internally.
     mem->$magic0 = LMK_OBJ_MAGIC0;
@@ -574,11 +568,7 @@ lmk_Chunk* lmk_alloc_resolve_chunk(const void* address) {
         return null;
     }
 
-    lmk_Chunk* exact = (lmk_Chunk*)((uint8_t*)address - sizeof(lmk_Chunk));
-    if (lmk_mem_validate(exact)) {
-        return exact;
-    }
-
+    // Never probe bytes preceding an untrusted or interior pointer.
     if (!atomic_load_explicit(&lifetimeRegistryReady, memory_order_acquire)) {
         return null;
     }
