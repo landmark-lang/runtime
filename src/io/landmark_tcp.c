@@ -47,12 +47,7 @@ int lmk_tcp_listen(lmk_UvTcp *server,
         return err;
     }
 
-    /*
-     * uv_listen registers a connection callback on the server socket.  Here
-     * we pass null because lmk_tcp_accept_async installs the real callback
-     * when the user is ready to receive the next connection.
-     */
-    return uv_listen((uv_stream_t *) &server->handle, backlog, null);
+    return lmk_uv_listen(&server->base, backlog);
 }
 
 int lmk_tcp_open_listen(lmk_Lifetime* lifetime,

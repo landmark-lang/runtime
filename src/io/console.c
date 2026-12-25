@@ -1,5 +1,6 @@
 #include <lmk/const.h>
 #include <string.h>
+#include <limits.h>
 
 /*
  * Console streaming implementation.
@@ -33,6 +34,71 @@ static void __lmk_onWriteComplete(uv_write_t *req, int status) {
     __lmk_chunk_dealloc(frame);
 }
 
+/* Redirected files do not support uv_tty_init. Submit one write at a time
+ * so the worker pool cannot reorder a line and its terminating newline.
+ * The request and its byte copy survive suspension of the caller. */
+typedef struct __lmk_FileWrite {
+    uv_fs_t request;
+    uv_buf_t buffer;
+    struct __lmk_FileWrite *next;
+    lmk_Thread *thread;
+    uv_file fd;
+    size_t offset, length;
+    char bytes[];
+} lmk_FileWrite;
+
+static void __lmk_submit_console_file(lmk_FileWrite *frame);
+
+static void __lmk_console_file_complete(uv_fs_t *request) {
+    lmk_FileWrite *frame = request->data;
+    lmk_Thread *thread = frame->thread;
+    ssize_t written = request->result;
+    uv_fs_req_cleanup(request);
+    if (written <= 0) {
+        const char *reason = uv_err_name(written < 0 ? (int)written : UV_EIO);
+        lmk_runtime_panic(thread, __lmk_string_new(reason, strlen(reason), false));
+        return;
+    }
+    frame->offset += (size_t)written;
+    if (frame->offset == frame->length) {
+        thread->writeHead = frame->next;
+        if (!thread->writeHead) thread->writeTail = NULL;
+        lmk_libc_free(frame);
+    }
+    if (thread->writeHead) __lmk_submit_console_file(thread->writeHead);
+}
+
+static void __lmk_submit_console_file(lmk_FileWrite *frame) {
+    size_t remaining = frame->length - frame->offset;
+    frame->buffer = uv_buf_init(frame->bytes + frame->offset,
+        remaining > INT_MAX ? INT_MAX : (unsigned int)remaining);
+    frame->request.data = frame;
+    int status = uv_fs_write(frame->thread->eventLoop, &frame->request, frame->fd,
+                             &frame->buffer, 1, -1, __lmk_console_file_complete);
+    if (status < 0) {
+        frame->request.result = status;
+        __lmk_console_file_complete(&frame->request);
+    }
+}
+
+static void __lmk_queue_console_file(lmk_Thread *thread, uv_file fd,
+                                      const char *data, size_t length) {
+    if (length > SIZE_MAX - sizeof(lmk_FileWrite)) {
+        const char *reason = uv_err_name(UV_EOVERFLOW);
+        lmk_runtime_panic(thread, __lmk_string_new(reason, strlen(reason), false));
+        return;
+    }
+    lmk_FileWrite *frame = lmk_libc_malloc(sizeof(*frame) + length);
+    frame->thread = thread;
+    frame->fd = fd;
+    frame->length = length;
+    memcpy(frame->bytes, data, length);
+    if (thread->writeTail) thread->writeTail->next = frame;
+    else thread->writeHead = frame;
+    thread->writeTail = frame;
+    if (thread->writeHead == frame) __lmk_submit_console_file(frame);
+}
+
 /*
  * __lmk_write_to_stream — internal helper shared by stdout and stderr paths.
  *
@@ -47,6 +113,11 @@ static void __lmk_onWriteComplete(uv_write_t *req, int status) {
 static void __lmk_write_to_stream(lmk_Thread *thread, uv_file fd,
                                   const char *data, size_t length) {
     if (is_undefined(thread) || is_undefined(data) || length == 0) {
+        return;
+    }
+
+    if (uv_guess_handle(fd) == UV_FILE) {
+        __lmk_queue_console_file(thread, fd, data, length);
         return;
     }
 

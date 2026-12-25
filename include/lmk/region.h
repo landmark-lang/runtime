@@ -1,0 +1,50 @@
+#ifndef LMK_REGION_H
+#define LMK_REGION_H
+#include <lmk/const.h>
+
+/* A frame is on a resumable C stack. The task points to its own frame,
+ * never to a process-wide "current arena" that another coroutine could
+ * overwrite during await. Empty frames don't allocate a local arena. */
+typedef struct lm_Frame {
+  struct lm_Frame *parent;
+  lmk_Task *task;
+  lmk_Lifetime *local, *object, *destination;
+} lm_Frame;
+
+void lm_stack_probe(void);
+void lm_frame_enter(lm_Frame *, const void *receiver, lmk_Lifetime *destination);
+void lm_frame_exit(lm_Frame *);
+lmk_Lifetime *lm_local(void);
+lmk_Lifetime *lm_object(void);
+lmk_Lifetime *lm_destination(void);
+lmk_Lifetime *lm_caller(void);
+lmk_Lifetime *lm_region_of(const void *);
+lmk_Lifetime *lm_region_new(void);
+lmk_Lifetime *lm_named_region(void);
+void lm_return_hold(const void *);
+void lm_return_context(lmk_Lifetime *);
+void lm_region_leave(lmk_Lifetime **);
+void lm_region_retain(lmk_Lifetime *);
+void lm_region_release(lmk_Lifetime *);
+void lm_region_depend(lmk_Lifetime *owner, lmk_Lifetime *target);
+void lm_region_hold(lmk_Lifetime *owner, const void *ptr);
+void lm_region_grew(lmk_Lifetime *,size_t);
+void lm_region_shutdown(void);
+void lm_region_start(void);
+int64_t lm_region_bytes(lmk_Lifetime *const *);
+int64_t lm_region_capacity(lmk_Lifetime *const *);
+int64_t lm_region_objects(lmk_Lifetime *const *);
+int64_t lm_region_refs(lmk_Lifetime *const *);
+int64_t lm_region_count(void);
+int64_t lm_region_total(void);
+bool lm_region_owns(lmk_Lifetime *const *,void *);
+
+#define LM_FRAME(receiver,dest) \
+  lm_Frame lm_frame __attribute__((cleanup(lm_frame_exit)))={0}; \
+  lm_frame_enter(&lm_frame,receiver,dest)
+#define LM_LIFETIME(name) \
+  lmk_Lifetime *name __attribute__((cleanup(lm_region_leave)))=lm_named_region()
+static inline void *lm_new_block(size_t size) {
+    return lmk_chunk_alloc(lm_destination(),size,0);
+}
+#endif

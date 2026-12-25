@@ -15,7 +15,8 @@ lmk_Arena *lmk_arena_new(size_t capacity) {
 }
 
 static lmk_Arena *lmk_arena_makeChild(lmk_Arena *parent, size_t required) {
-    size_t nextCapacity = parent->capacity * 2;
+    size_t previous=parent->last ? parent->last->capacity : parent->capacity;
+    size_t nextCapacity=previous>SIZE_MAX/2 ? required : previous*2;
     if (nextCapacity < required) {
         nextCapacity = required;
     }
@@ -51,8 +52,7 @@ static void lmk_arena_destroy(lmk_Arena *arena) {
 
         //? We have encountered freed up arena memory. So, do something about it.
         if (!lmk_mem_validate(data)) {
-            cursor += 1;
-            continue;
+            abort(); // Corrupt header: scanning payload bytes as chunks is unsafe.
         }
 
         //? This is fine.
@@ -73,20 +73,11 @@ static void lmk_arena_destroy(lmk_Arena *arena) {
 }
 
 lmk_Chunk *lmk_arena_allocChunk(lmk_Arena *arena, size_t size, int type) {
-    lmk_Arena *current = arena;
+    lmk_Arena *current = arena->last ? arena->last : arena;
     const size_t required = lmk_chunk_allocation_span(size);
 
     // While there is still more space to be given...
-    while (current->capacity < current->size + required) {
-        //? If this is null...
-        if (is_undefined(current->next)) {
-            current = lmk_arena_makeChild(arena, required);
-            break;
-        }
-
-        // This is fine.
-        current = current->next;
-    }
+    if (required > current->capacity - current->size) current=lmk_arena_makeChild(arena,required);
 
     // Handle the memory related stuff here.
     uint8_t *data = &current->data[current->size];
@@ -133,7 +124,8 @@ void *lmk_arena_realloc(lmk_Arena *arena, void *mem, size_t size) {
     }
 
     //? Since we can be fine...
-    void *result = lmk_arena_alloc(arena, size, chunk->$type);
+    void *result = chunk->lifetime ? lmk_chunk_alloc(chunk->lifetime, size, chunk->$type)
+                                  : lmk_arena_alloc(arena, size, chunk->$type);
     size_t copySize = chunk->$size < size ? chunk->$size : size;
     memcpy(result, lmk_chunk_data(chunk), copySize);
 

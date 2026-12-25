@@ -185,6 +185,7 @@ static const lmk_ReflectProperty* __lmk_reflect_find_property(const lmk_Type* ty
 void lmk_table_init(size_t size) {
     if (is_undefined($typeTable)) {
         lmk_runtime_panic($mainThread, __lmk_string_new("Cannot initialize the table before memory is allocated for it.", 62, false));
+        return;
     }
 
     $typeTable->capacity = size;
@@ -195,8 +196,9 @@ void lmk_table_init(size_t size) {
 
 void lmk_table_set(int position, lmk_Type type) {
     //? If the type table is empty...
-    if (position >= (int)$typeTable->capacity) {
+    if (is_undefined($typeTable) || !$typeTable->types || position < 0 || (size_t)position >= $typeTable->capacity) {
         lmk_runtime_panic($mainThread, __lmk_string_new("Cannot write this value to the type table because it is out of bounds.", 70, false));
+        return;
     }
 
     // Push this up top.
@@ -234,7 +236,8 @@ lmk_Type lmk_table_initType(const char* alias, int length, int code, size_t size
 }
 
 lmk_Type lmk_table_typeOf(void* addr) {
-    //? If this is not safe... return something saying we know so.
+    // A native embedding may query a type before generated registration.
+    if (!$typeTable || !$typeTable->types || !$typeTable->capacity) return (lmk_Type){0};
     if (!lmk_alloc_validate(addr)) {
         return $typeTable->types[lmk_TypeUnsafeAny];
     }
@@ -245,6 +248,7 @@ lmk_Type lmk_table_typeOf(void* addr) {
     //? Then return the type at this index.
     if (typeIndex >= $typeTable->capacity) {
         lmk_runtime_panic($mainThread, __lmk_string_new("Cannot read this value to the type table because it is out of bounds.", 69, false));
+        return $typeTable->types[lmk_TypeUnsafeAny];
     }
 
     // Just return what we found here then.

@@ -1,5 +1,5 @@
 #include <stdbool.h>
-#include <lmk/const.h>
+#include <lmk/values.h>
 
 /**
  * The external main function that the Landmark function would call to actually start running the user's code. Everything
@@ -30,23 +30,35 @@ lmk_Lifetime* __static = null;
 static void __lmk_run_main_as_task(lmk_Task* task, void* data) {
     lmk_Environment* env = data;
     lmk_main(env);
+    if (task->awaitError) lm_uncaught(task->awaitError);
+    if (task->cancellationRequested) lm_fail("Entry task was cancelled");
     lmk_task_complete(task);
 }
 
 /**
  * The entry point for all Landmark programs. Sets up the state and environment in order to prepare any Landmark app for the correct behavior when it is started up.
  */
+static void (*globalCleanup)(void);
+void lm_register_global_cleanup(void (*cleanup)(void)) { globalCleanup=cleanup; }
+
+static void destroy_globals(lmk_Task *task,void *unused) {
+    (void)unused;
+    if(globalCleanup)globalCleanup();
+    lm_region_shutdown();
+    if (task->awaitError) lm_uncaught(task->awaitError);
+    lmk_task_complete(task);
+}
+
 int main(int argc, char** args) {
     // First, set up the program arguments and all other variables that might be used in this function and during the
     // ENTIRE lifetime of the application.
     __static = lmk_lifetime_newClass(null, lmk_LifetimeStatic, null);
     $mainThread = __lmk_thread_initPrimary();
     __static->thread = $mainThread;
+    lm_region_start();
     $typeTable = __lmk_chunk_alloc(sizeof(lmk_TypeTable));
 
-    // Replace the allocators we have here with what is actually correct.
-    uv_replace_allocator(&__lmk_chunk_alloc, &__lmk_chunk_realloc, &__lmk_chunk_calloc, &__lmk_chunk_dealloc);
-
+    // Keep libuv on its own allocator across initialization and shutdown.
     // Configure the runtime arguments...
     args = uv_setup_args(argc, args);
 
@@ -72,7 +84,7 @@ int main(int argc, char** args) {
     // through the standard task suspension mechanism.
     // ---------------------------------------------------------------
     lmk_Environment* env = __lmk_env_init(args);
-    lmk_task_spawn(
+    lmk_task_spawn_resumable(
         $mainThread->runtime,
         __lmk_run_main_as_task,
         env,
@@ -83,7 +95,16 @@ int main(int argc, char** args) {
     // Delegate control to the libuv event loop.  uv_run blocks until
     // all handles are closed and the Queue Wake Lock is released.
     int result = uv_run($mainThread->eventLoop, UV_RUN_DEFAULT);
+    if ($mainThread->runtime->schedulerState.pendingResults) {
+        lm_fail("Event loop stopped with unfinished Landmark tasks");
+    }
     __lmk_runtime_invoke_on_exit($mainThread, result);
+    {
+        lmk_task_spawn_resumable($mainThread->runtime,destroy_globals,NULL,__static,NULL);
+        result=uv_run($mainThread->eventLoop,UV_RUN_DEFAULT);
+        if ($mainThread->runtime->schedulerState.pendingResults)
+            lm_fail("Global cleanup left unfinished tasks");
+    }
 
     // After running the event loop, clean up all memory that was allocated while it was still up and running.
     lmk_runtime_shutdown($mainThread->runtime);

@@ -43,9 +43,26 @@ The execution chain is:
 
 ### Cooperative CPU-loop yielding
 - Scheduler queues are linked lists of static-lifetime `TaskNode` entries.
-- If logical runnable depth is `1`, the scheduler runs the task callback directly (fast path).
-- If logical runnable depth is `> 1`, tasks run in `ucontext` frames with a fixed stack and can call `landmark_task_yield()` / `lmk_task_yield()` to cooperatively yield.
+- A fresh native callback at runnable depth one can use the direct-call fast path. A callback that returned blocked starts again with its saved user data.
+- `lmk_task_spawn_resumable` gives the entry point and Landmark work a 256 KiB stack on first dispatch. Resuming a parked or yielded stack always restores its context regardless of queue depth. These continuations stay on their owner loop.
+- `lmk_task_yield()` spends the current execution budget. `lm_yield()` yields immediately. `lmk_task_park()` marks the task blocked and requires an existing wakeup source. AddressSanitizer builds register both sides of each stack switch.
 - Every thread has a diagnostic name; if none is provided, the runtime assigns `thread-<atomic-id>`.
+
+### Awaitable results
+
+The public declarations are in `include/lmk/values.h`. A generated adapter calls `lm_spawn(work, capture, width)` from a resumable task. Its callback writes one result into aligned storage. The capture must survive until the callback runs. Generated closures satisfy this by copying their descriptors into application storage.
+
+The result handle is separate from the scheduler's pooled `lmk_Task`. A pending `lm_await(handle, width)` suspends only the current task and links it to the producer. Completion publishes the value through the completer and enqueues the waiting continuations in registration order. A later wait can read the same result after the producer's scheduler slot has been reused. Handles and results remain live until application teardown. Only the owning loop may operate on them.
+
+The implementation is in `src/task/result.c`. The test in `tests/tasks.c` exercises multiple waiters, a timer, cooperative yield and task pool reuse.
+
+### Cancellable I/O objects
+
+The Landmark bindings use `lm_spawn` for each operation and `lm_wait_request` to suspend only when submission succeeds asynchronously. Submit with a null task when using this helper. Immediate errors return directly. The completion callback owns the single wakeup after a task parks. Native state-machine callers that pass a task during submission already have their own wakeup path.
+
+The owner loop tracks open files and handles. Socket and pipe copies share close state. Listeners hold a loop reference while accepting. Files serialize access to the descriptor, including close. Native read and write buffers belong to a temporary lifetime. Results are copied out before that lifetime is released.
+
+`lm_task_cancel` detaches a waiter, stops a subscription or requests cancellation from libuv. When a worker or write cannot stop immediately, its original callback still owns the request. The producer publishes cancellation only after returning through cleanup. Generated code uses `lm_await_into` for typed waits and `lm_task_observe` for outcome views. A recoverable I/O failure retains its libuv name and message.
 
 ### Queue Wake Lock
 Each runtime holds a `uv_async_t wake` handle that is **unreferenced by default** so it does not prevent `uv_run` from exiting when all real I/O work is complete.
@@ -410,6 +427,8 @@ boilerplate and wire lifetime safety in automatically.  Include the correspondin
 against `lmk_rt`.
 
 ### `landmark_console.h` — Console I/O
+
+When stdout or stderr points to a regular file, the fire-and-forget path copies each buffer and queues `uv_fs_write` on the owner loop. It finishes partial writes before starting the next buffer. This preserves call order across split lines and newlines. The native timer test checks both a pipe and a redirected file.
 
 | Function                                                          | Description                                                                                                                    |
 |-------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------|

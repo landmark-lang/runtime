@@ -33,8 +33,8 @@
 #define undefined null
 #define is_undefined(p) (p == null)
 #define is_not_undefined(p) (p != null)
-#define true (1)
-#define false (0)
+#include <stdbool.h>
+#include <stdlib.h>
 #define mut
 #define Nullable
 #define final
@@ -357,7 +357,7 @@ typedef struct __lmk_Arena {
  * The user-data region immediately follows this header in memory; use lmk_chunk_data(chunk) to obtain its address rather than storing a
  * redundant pointer inside the header itself.
  */
-typedef struct __attribute__((aligned(__alignof__(max_align_t)))) __lmk_Chunk {
+typedef struct LMK_CACHE_ALIGNED __lmk_Chunk {
     /**
      * First magic byte. This is the first of the bytes used to validate if a given chunk of memory is actually allocated by the Landmark
      * runtime. I mean, if it isn't, we do not want anybody to be able to free it, right?
@@ -405,6 +405,10 @@ typedef struct __attribute__((aligned(__alignof__(max_align_t)))) __lmk_Chunk {
      * base. Which has that onDestroy function.
      */
     lmk_destructor deallocator;
+    lmk_destructor valueDrop; /* delete, move or final arena release */
+    unsigned refLocks;
+    bool ownedRef;
+    bool readOnly;
 } lmk_Chunk;
 
 _Static_assert(offsetof(lmk_Chunk, lifetime) % _Alignof(void*) == 0,
@@ -415,7 +419,8 @@ _Static_assert(sizeof(lmk_Chunk) % _Alignof(max_align_t) == 0,
                "lmk_Chunk header size must preserve user-data alignment.");
 
 inline static size_t lmk_chunk_allocation_span(size_t payloadSize) {
-    const size_t alignment = _Alignof(max_align_t);
+    const size_t alignment = _Alignof(lmk_Chunk);
+    if (payloadSize > SIZE_MAX - sizeof(lmk_Chunk) - (alignment - 1)) abort();
     return (sizeof(lmk_Chunk) + payloadSize + (alignment - 1)) & ~(alignment - 1);
 }
 
@@ -424,6 +429,11 @@ inline static size_t lmk_chunk_allocation_span(size_t payloadSize) {
  * of Landmark, the Lifetime type is very opaque.
  */
 typedef struct __lmk_Lifetime {
+    /* Automatic Landmark lifetimes share a release group only when
+     * dependencies would otherwise form a cycle. */
+    struct lm_Region *region;
+    struct __lmk_Lifetime *regionNext;
+    struct lm_Frame *declarationFrame; /* set only while a named owner is in scope */
     /**
      * The first item that was allocated in this lifetime.
      */
@@ -459,6 +469,8 @@ typedef struct __lmk_Lifetime {
      * The last lifetime in the same group with this one.
      */
     struct __lmk_Lifetime* last;
+    /* Only the owning event loop retires asynchronous scratch storage. */
+    bool retired;
 
     /**
      * The lifetime that owns the group inside which we find this one.
@@ -647,11 +659,17 @@ typedef struct __lmk_Thread {
      */
     struct __lmk_LandmarkTTYStream* stdErr;
 
+    /** Serialize redirected console writes on this event loop. */
+    struct __lmk_FileWrite* writeHead;
+    struct __lmk_FileWrite* writeTail;
+
     /**
      * Structured uncaught error captured at thread-level.
      */
     lmk_LandmarkError* uncaught_error;
 } lmk_Thread;
+
+typedef struct lm_Task lm_Task;
 
 /**
  * This is fair to be honest.
@@ -706,6 +724,12 @@ typedef struct LMK_CACHE_ALIGNED __lmk_Task {
      * Cooperative scheduling context and state for CPU-bound yielding.
      */
     ucontext_t context;
+    /* A stackful task belongs to the event loop that created its context.
+     * The task it awaits owns the wakeup until it publishes its result. */
+    uint8_t resumable;
+    struct __lmk_Task* waitingFor;
+    struct __lmk_Task* nextWaiter;
+    void* sanitizerStack;
     uint8_t contextInitialized;
     uint8_t contextFastPath;
     uint8_t contextYielded;
@@ -715,6 +739,22 @@ typedef struct LMK_CACHE_ALIGNED __lmk_Task {
      */
     size_t stackSize;
     uint8_t* stack;
+    void *stackMapping;
+    size_t stackMappingSize;
+
+    struct __lmk_Task* prevWaiter;
+    struct lm_Task* waitingHandle;
+    struct lm_Mutex* waitingMutex;
+    struct lm_Task* landmarkHandle;
+    void* waitResource;
+    uint8_t cancellationRequested;
+    /* Cleanup may itself suspend. Keep its cancellation mask on this stack's
+     * scheduler record, never in thread-local state shared by other tasks. */
+    unsigned cleanupDepth;
+    bool propagating;
+    lmk_LandmarkError *awaitError;
+    struct lm_Trace *trace;
+    struct lm_Frame *regionFrame;
 } lmk_Task;
 
 typedef struct __lmk_FrameCapture {
@@ -759,6 +799,10 @@ typedef struct LMK_CACHE_ALIGNED __lmk_RuntimeSchedulerState {
     lmk_TaskNode* localTail;
     lmk_Task* currentTask;
     ucontext_t schedulerContext;
+    void* sanitizerStack;
+    const void* schedulerBottom;
+    size_t schedulerSize;
+    size_t pendingResults;
     atomic_size_t runnableCount;
 } lmk_RuntimeSchedulerState;
 
@@ -768,6 +812,8 @@ typedef struct LMK_CACHE_ALIGNED __lmk_Runtime {
     uv_async_t wake;
     struct __lmk_Thread* owner;
     lmk_RuntimeSchedulerState schedulerState;
+    struct lm_IO *ioObjects;
+    bool inputBusy;
 } lmk_Runtime;
 
 typedef struct __lmk_IoBuffer {
@@ -812,6 +858,9 @@ typedef struct __lmk_UvRequest {
     char* secondaryText;
     unsigned int flags;
     unsigned int events;
+    /* Scandir entries are copied before libuv releases its private storage. */
+    uv_dirent_t *entries;
+    size_t entryCount, entryIndex;
     union {
         uv_write_t write;
         uv_connect_t connect;
@@ -834,6 +883,7 @@ typedef struct __lmk_UvHandleBase {
     uv_handle_t* handle;
     struct __lmk_UvRequest* pendingRead;
     struct __lmk_UvRequest* pendingAccept;
+    bool listening, connectionReady;
     struct __lmk_UvRequest* pendingEvent;
     atomic_uchar open;
     atomic_uchar closing;
@@ -891,6 +941,8 @@ typedef struct __lmk_Environment {
     /**
      * The arguments this environment were probably started with.
      */
+    size_t argc;
+    char **argv;
 } lmk_Environment;
 
 /**
@@ -942,6 +994,7 @@ lmk_Lifetime* lmk_lifetime_newClass(lmk_Thread* thread, lmk_LifetimeClass klass,
 lmk_Arena* lmk_arena_new(size_t capacity);
 void lmk_lifetime_group(lmk_Lifetime* lifetime, lmk_Lifetime* other);
 void lmk_lifetime_dealloc(lmk_Lifetime* lifetime);
+void lmk_lifetime_retire(lmk_Lifetime *lifetime);
 void lmk_lifetime_append(lmk_Lifetime* lifetime, void* address);
 void lmk_lifetime_remove(lmk_Lifetime* lifetime, void* address);
 lmk_Lifetime* lmk_lifetime_root(lmk_Lifetime* lifetime);
@@ -1142,6 +1195,10 @@ void lmk_runtime_init(lmk_Runtime* runtime, uv_loop_t* loop, size_t budget);
 void lmk_runtime_shutdown(lmk_Runtime* runtime);
 void lmk_runtime_enqueue(lmk_Runtime* runtime, lmk_Task* task);
 lmk_Task* lmk_task_spawn(lmk_Runtime* runtime, lmk_TaskCallback callback, void* data, lmk_Lifetime* localLifetime, lmk_Lifetime* objectLifetime);
+/* Stackful tasks retain their current call chain across yield and park. */
+lmk_Task* lmk_task_spawn_resumable(lmk_Runtime*, lmk_TaskCallback, void*, lmk_Lifetime*, lmk_Lifetime*);
+lmk_Task* lmk_task_current(void);
+void lmk_task_park(void);
 void lmk_task_complete(lmk_Task* task);
 void lmk_task_pool_init(size_t blockSize);
 void lmk_task_pool_deinit(void);
@@ -1167,6 +1224,7 @@ lmk_Completer* lmk_completer_new(lmk_Lifetime* lifetime, lmk_CompleterPoll poll,
 void lmk_completer_destroy(lmk_Lifetime* lifetime, lmk_Completer* completer);
 void lmk_completer_yield(lmk_Completer* completer, void* value);
 void lmk_completer_resolve(lmk_Completer* completer, void* value);
+void lmk_uv_request_cancel(lmk_UvRequest* request);
 uint8_t lmk_completer_poll(lmk_Completer* completer, lmk_Task* task);
 lmk_Task* lmk_task_spawn_completer(lmk_Runtime* runtime, lmk_Completer* completer, void* data, lmk_Lifetime* localLifetime, lmk_Lifetime* objectLifetime);
 
@@ -1200,6 +1258,7 @@ ssize_t lmk_uv_request_result(lmk_UvRequest* request);
 void* lmk_uv_request_pointer(lmk_UvRequest* request);
 
 lmk_UvTcp* lmk_uv_tcp_new(lmk_Lifetime* lifetime, lmk_Thread* thread, lmk_Context parentContext);
+int lmk_uv_listen(lmk_UvHandleBase* base, int backlog);
 int lmk_uv_tcp_bind(lmk_UvTcp* tcp, const struct sockaddr* address, unsigned int flags);
 lmk_UvRequest* lmk_uv_tcp_connect(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, lmk_UvTcp* tcp, const struct sockaddr* address);
 lmk_UvRequest* lmk_uv_tcp_accept(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, lmk_UvTcp* server, lmk_UvTcp* client, int backlog);
@@ -1230,6 +1289,8 @@ lmk_UvRequest* lmk_uv_fs_write(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk
 lmk_UvRequest* lmk_uv_fs_close(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, uv_loop_t* loop, uv_file file);
 lmk_UvRequest* lmk_uv_fs_stat(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, uv_loop_t* loop, const char* path);
 lmk_UvRequest* lmk_uv_fs_scandir(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, uv_loop_t* loop, const char* path, int flags);
+lmk_UvRequest *lmk_uv_fs_change(lmk_TaskScope scope, uv_fs_type kind, uv_file fd,
+                                 const char *path, const char *destination, int64_t length);
 int lmk_uv_fs_scandir_next(lmk_UvRequest* request, uv_dirent_t* entry);
 
 lmk_UvTimer* lmk_uv_timer_new(lmk_Lifetime* lifetime, lmk_Thread* thread, lmk_Context parentContext);
@@ -1342,5 +1403,7 @@ inline static uint8_t lmk_alloc_validate(void* address) {
 inline static lmk_Chunk* lmk_alloc_getChunk(void* address) {
     return lmk_alloc_resolve_chunk(address);
 }
+
+typedef struct lm_Task lm_Task;
 
 #endif  // __std_lmk_runtime

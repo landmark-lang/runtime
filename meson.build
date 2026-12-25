@@ -7,15 +7,21 @@ project(
 
 # First, for our compiler and target language.
 cc = meson.get_compiler('c')
-incdir = include_directories(['include', '/usr/local/include/'])
+incdir = include_directories(['./include', '/usr/local/include/'])
 
 # These arguments are only used to build the shared library
 # not the executables that use the library.
-lib_args = ['-DBUILDING_MESON_LIBRARY', '-Wall', '-g', '-lstatic', '-pthread']
+lib_args = ['-DBUILDING_MESON_LIBRARY', '-Wall', '-g', '-pthread']
 
 # To resolve our libraries.
 lib_path = meson.current_source_dir() / 'lib'
-libuv = cc.find_library('uv', dirs : lib_path)
+# The bundled archive is a Mach-O arm64 library. Never select it for
+# another ABI, even when it happens to appear first on the search path.
+if host_machine.system() == 'darwin' and host_machine.cpu_family() == 'aarch64'
+    libuv = cc.find_library('uv', dirs : lib_path)
+else
+    libuv = dependency('libuv')
+endif
 
 # Our sourcemap
 sources = [
@@ -28,6 +34,7 @@ sources = [
     # I/O.
     'src/io/console.c',
     'src/io/libuv.c',
+    'src/io/objects.c',
 
     # High-level I/O abstractions.
     'src/io/landmark_console.c',
@@ -39,15 +46,22 @@ sources = [
     # Memory
     'src/mem/alloc.c',
     'src/mem/arena.c',
+    'src/mem/region.c',
     'src/mem/lifetime.c',
 
     # For async operations and tasks.
     'src/task/thread.c',
     'src/task/runtime.c',
+    'src/task/result.c',
+    'src/task/coordination.c',
+    'src/task/worker.c',
+    'src/task/failure.c',
 
     # For types and type management
     'src/types/reflect.c',
     'src/types/string.c',
+    'src/types/values.c',
+    'src/types/regex.c',
 
     # Linking entry point.
     'src/entry.c',
@@ -70,7 +84,7 @@ lmk_rt = static_library(
 # -------------------------------------------------------------------------
 
 example_args      = ['-Wall', '-g', '-pthread']
-example_link_args = ['-no-pie']
+example_link_args = []
 example_deps = [libuv]
 
 executable(
@@ -113,7 +127,7 @@ executable(
     dependencies : example_deps,
 )
 
-executable(
+timers_example = executable(
     'example_non_blocking_timers',
     'examples/non_blocking_timers/main.c',
     c_args : example_args,
@@ -122,3 +136,39 @@ executable(
     link_with : lmk_rt,
     dependencies : example_deps,
 )
+
+values_test = executable('test_values', 'tests/values.c',
+    include_directories : incdir,
+    link_with : lmk_rt,
+    dependencies : example_deps,
+)
+test('runtime values', values_test)
+
+tasks_test = executable('test_tasks', 'tests/tasks.c',
+    include_directories : incdir,
+    link_with : lmk_rt,
+    dependencies : example_deps,
+)
+test('task continuations', tasks_test, timeout : 15)
+
+test('native timers and redirected output', find_program('python3'),
+    args : [files('tests/timers.py'), timers_example],
+    timeout : 25,
+)
+
+io_test = executable('test_io', 'tests/io.c',
+    include_directories : incdir,
+    link_with : lmk_rt,
+    dependencies : example_deps,
+)
+test('I/O cancellation, terminal and worker callbacks', find_program('python3'),
+    args : [files('tests/io.py'), io_test],
+    timeout : 20,
+)
+
+region_test = executable('test_regions', 'tests/regions.c',
+    include_directories : incdir,
+    link_with : lmk_rt,
+    dependencies : example_deps,
+)
+test('lifetime ownership and parked tasks', region_test, timeout : 20)
