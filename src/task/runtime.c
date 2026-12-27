@@ -918,12 +918,20 @@ void lmk_completer_destroy(lmk_Lifetime* lifetime, lmk_Completer* completer) {
     lmk_chunk_dealloc(lifetime, completer);
 }
 
+static bool completer_settled(const lmk_Completer* completer) {
+    return completer->state == lmk_CompleterReady ||
+           completer->state == lmk_CompleterCompleted ||
+           completer->state == lmk_CompleterCancelled;
+}
+
 void lmk_completer_yield(lmk_Completer* completer, void* value) {
+    if (completer_settled(completer)) return;
     completer->state = lmk_CompleterYielded;
     completer->value = value;
 }
 
 void lmk_completer_resolve(lmk_Completer* completer, void* value) {
+    if (completer_settled(completer)) return;
     completer->state = lmk_CompleterReady;
     completer->value = value;
 }
@@ -933,14 +941,14 @@ uint8_t lmk_completer_poll(lmk_Completer* completer, lmk_Task* task) {
         return true;
     }
 
-    completer->state = lmk_CompleterRunning;
-    if (is_not_undefined(completer->poll)) {
-        if (completer->poll(completer, task)) {
-            completer->state = lmk_CompleterCompleted;
-            return true;
-        }
+    // A callback may resolve between polls or cancel during a poll.
+    // Preserve either decision before writing another transitional state.
+    if (completer->state != lmk_CompleterReady) {
+        completer->state = lmk_CompleterRunning;
+        bool done = is_not_undefined(completer->poll) && completer->poll(completer, task);
+        if (completer->state == lmk_CompleterCancelled) return true;
+        if (done) completer->state = lmk_CompleterReady;
     }
-
     if (completer->state == lmk_CompleterReady) {
         completer->state = lmk_CompleterCompleted;
         return true;

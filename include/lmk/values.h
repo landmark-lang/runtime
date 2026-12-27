@@ -4,6 +4,11 @@
 #include <lmk/const.h>
 #include <lmk/failure.h>
 #include <lmk/region.h>
+#include <math.h>
+
+/* The type-generic C macros cannot be used as function pointers. */
+static inline bool lm_finite(double x) { return isfinite(x); }
+static inline bool lm_nan(double x) { return isnan(x); }
 
 /* Program finalizers run in their own resumable task after all ordinary
  * producers have drained. They may use the same I/O API as local drops. */
@@ -44,9 +49,22 @@ bool lm_equal(lmk_String a, lmk_String b);
 lmk_String lm_decimal(__int128 x);
 lmk_String lm_unsigned(unsigned __int128 x);
 lmk_String lm_float(double x);
+double lm_parse_decimal(lmk_String input);
 lmk_Array lm_array(const void *src, size_t count, size_t width);
 void *lm_at(lmk_Array a, int64_t index, size_t width);
 int64_t lm_count(const lmk_Array *a);
+int64_t lm_byte_length(const lmk_String *s);
+uint8_t lm_byte_at(const lmk_String *s, int64_t index);
+lmk_Array lm_parse_markup(lmk_String input, bool html);
+lmk_Array lm_random_bytes(int64_t count);
+lmk_Array lm_crypto_sha256(lmk_Array data);
+lmk_Array lm_crypto_hmac256(lmk_Array key, lmk_Array data);
+lmk_String lm_text_range(lmk_String data, int64_t start, int64_t end);
+lmk_String lm_string_bytes(lmk_Array data);
+int64_t lm_unix_ms(void);
+lmk_String lm_environment_lookup(lmk_String name);
+bool lm_environment_set(lmk_String name, lmk_String value);
+bool lm_environment_unset(lmk_String name);
 lmk_Array lm_args(const lmk_Environment *env);
 void *lm_cell(size_t size, int type, bool writable);
 bool lm_writable(void *ptr, size_t size);
@@ -67,6 +85,12 @@ typedef void (*lm_TaskSuccessWork)(void *capture, const void *input,
 typedef void (*lm_TaskCatchWork)(void *capture, const lmk_LandmarkError *error,
                                  void *output);
 lm_Task *lm_spawn(lm_TaskWork work, void *capture, size_t width);
+/* One-shot results owned by the calling loop. The generated producer
+ * retains referenced arenas before publishing the typed value. */
+lm_Task *lm_task_pending(size_t width);
+bool lm_task_resolve(lm_Task *task, const void *value, size_t width);
+bool lm_task_reject(lm_Task *task, lmk_String message, lmk_String trace,
+                    lmk_String code);
 const void *lm_await(lm_Task *handle, size_t width);
 lm_AwaitStatus lm_await_discard(lm_Task *target);
 lm_AwaitStatus lm_await_into(lm_Task *target, void *out, size_t width);

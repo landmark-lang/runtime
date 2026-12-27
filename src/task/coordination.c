@@ -14,6 +14,10 @@ static void on_completion(lm_Task *task, void (*notify)(lm_Task *, void *),
   // The source owns the registration until publication, even if the
   // installing call has already left its own frame.
   lmk_Lifetime *owner=lm_region_of(context);
+  // A manual result may never publish. A registration in its own
+  // arena already shares its lifetime and must not pin itself forever.
+  if (source->manual && owner == source->region)
+    owner = NULL;
   lm_region_retain(owner);
   lm_Listener *link = lmk_chunk_alloc(source->region,sizeof(*link),0);
   *link = (lm_Listener){source->listeners, notify, context, owner};
@@ -64,6 +68,16 @@ static void unbind(lm_Task *task, void *context) {
   lm_region_release(entry->tokenOwner);
 }
 
+static void discard_binding(void *context) {
+  unbind(NULL, context);
+}
+
+static void discard_token(void *context) {
+  lm_Cancellation *token = context;
+  while (token->head)
+    unbind(NULL, token->head);
+}
+
 bool lm_cancel_request(lm_Cancellation *const *self) {
   lm_Cancellation *token = lm_cancel_token(self);
   if (token->requested)
@@ -85,12 +99,20 @@ lm_Task *lm_cancel_bind(lm_Task *const *self, lm_Cancellation *token) {
   if (token->requested)
     lm_task_cancel(self);
   else if (!lm_task_completed(self)) {
-    // A registration lives with its producer and pins the token only until
-    // unbinding, even if the task handle itself lives in static storage.
-    Binding *entry = lmk_chunk_alloc(lm_source(task)->region,sizeof(*entry),0);
+    // Bind the underlying result. An outcome view can retire before it does.
+    lm_Task *source = lm_source(task);
+    Binding *entry = lmk_chunk_alloc(source->region, sizeof(*entry), 0);
     lmk_Lifetime *owner=lm_region_of(token);
-    lm_region_retain(owner);
-    *entry = (Binding){token->head, &token->head, task,owner};
+    if (source->manual) {
+      // Either side may be abandoned without publication. Unlink on
+      // whichever arena retires first so neither pins the other.
+      lmk_alloc_getChunk(token)->valueDrop = discard_token;
+      lmk_alloc_getChunk(entry)->valueDrop = discard_binding;
+      owner = NULL;
+    } else {
+      lm_region_retain(owner);
+    }
+    *entry = (Binding){token->head, &token->head, source, owner};
     if (token->head)
       token->head->link = &entry->next;
     token->head = entry;

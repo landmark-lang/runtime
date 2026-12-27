@@ -108,13 +108,6 @@ lmk_String lm_decimal(__int128 x) {
   lm_append(&s, lm_unsigned(0 - (unsigned __int128)x));
   return s;
 }
-lmk_String lm_float(double x) {
-  char s[64];
-  int n = snprintf(s, sizeof s, "%.17g", x);
-  if (n < 0 || (size_t)n >= sizeof s)
-    lm_fail("Number formatting failed");
-  return lm_text(s, n);
-}
 lmk_Array lm_array(const void *src, size_t count, size_t width) {
   if (!width || count > SIZE_MAX / width || count > INT64_MAX)
     lm_fail("Invalid array size");
@@ -130,6 +123,15 @@ void *lm_at(lmk_Array a, int64_t i, size_t width) {
   return (uint8_t *)a.data + width * (size_t)i;
 }
 int64_t lm_count(const lmk_Array *a) { return a->length; }
+int64_t lm_byte_length(const lmk_String *s) {
+  if (s->length > INT64_MAX) lm_fail("String too long");
+  return (int64_t)s->length;
+}
+uint8_t lm_byte_at(const lmk_String *s, int64_t index) {
+  if (index < 0 || (uint64_t)index >= s->length)
+    lm_fail("String byte index out of bounds");
+  return s->data[index];
+}
 lmk_Array lm_args(const lmk_Environment *env) {
   lmk_Array a = lm_array(NULL, env->argc, sizeof(lmk_String));
   for (size_t i = 0; i < a.length; i++)
@@ -272,4 +274,110 @@ lmk_String lm_reverse(const lmk_String *s) {
     end = start;
   }
   return out;
+}
+
+// Bound synchronous entropy requests to keep large transfers off the loop.
+// Never substitute a predictable generator when the OS reports failure.
+lmk_Array lm_random_bytes(int64_t count) {
+  if (count < 0 || count > 1048576) {
+    lm_raise(lm_text("Invalid random byte count", 25), (lmk_String){0},
+             lm_text("EINVAL", 6));
+    return (lmk_Array){0};
+  }
+  lmk_Array out = lm_array(NULL, (size_t)count, 1);
+  if (count && uv_random(NULL, NULL, out.data, out.length, 0, NULL)) {
+    lm_raise(lm_text("OS randomness unavailable", 25), (lmk_String){0},
+             lm_text("ERANDOM", 7));
+    return (lmk_Array){0};
+  }
+  return out;
+}
+
+lmk_String lm_string_bytes(lmk_Array data) {
+  if (data.length && (data.width != 1 || !data.data))
+    lm_fail("Expected UTF-8 bytes");
+  return lm_text(data.data, data.length);
+}
+
+lmk_String lm_text_range(lmk_String data, int64_t start, int64_t end) {
+  if (start < 0 || start > end || (uint64_t)end > data.length)
+    lm_fail("String range out of bounds");
+  if (start == end) return (lmk_String){0};
+  return lm_text((const char *)data.data + start, (size_t)(end - start));
+}
+
+static void system_error(int status) {
+  const char *code = uv_err_name(status), *message = uv_strerror(status);
+  lm_raise(lm_text(message, strlen(message)), (lmk_String){0},
+           lm_text(code, strlen(code)));
+}
+
+int64_t lm_unix_ms(void) {
+  uv_timeval64_t time;
+  int status = uv_gettimeofday(&time);
+  if (status < 0) {
+    system_error(status);
+    return 0;
+  }
+  int64_t result;
+  if (__builtin_mul_overflow(time.tv_sec, 1000, &result) ||
+      __builtin_add_overflow(result, time.tv_usec / 1000, &result)) {
+    system_error(UV_ERANGE);
+    return 0;
+  }
+  return result;
+}
+
+// Environment functions run on the owner loop. The compiler excludes
+// these native calls from isolated workers. Validate the full byte range
+// before handing a NUL-terminated name or value to libuv.
+static const char *environment_text(lmk_String text, bool name) {
+  if ((name && (!text.length || memchr(text.data, '=', text.length))) ||
+      (text.length && memchr(text.data, 0, text.length))) {
+    system_error(UV_EINVAL);
+    return NULL;
+  }
+  if (!text.length) return "";
+  if (text.capacity <= text.length || text.data[text.length])
+    text = lm_text((const char *)text.data, text.length);
+  return (const char *)text.data;
+}
+
+bool lm_environment_set(lmk_String name, lmk_String value) {
+  const char *key = environment_text(name, true);
+  if (!key) return false;
+  const char *data = environment_text(value, false);
+  if (!data) return false;
+  int status = uv_os_setenv(key, data);
+  if (status) system_error(status);
+  return status == 0;
+}
+
+bool lm_environment_unset(lmk_String name) {
+  const char *key = environment_text(name, true);
+  if (!key) return false;
+  int status = uv_os_unsetenv(key);
+  if (!status || status == UV_ENOENT) return true;
+  system_error(status);
+  return false;
+}
+
+lmk_String lm_environment_lookup(lmk_String name) {
+  const char *key = environment_text(name, true);
+  if (!key) return (lmk_String){0};
+  char small[256];
+  size_t size = sizeof small;
+  int status = uv_os_getenv(key, small, &size);
+  if (!status) return lm_text(small, size);
+  if (status == UV_ENOBUFS && size) {
+    // On ENOBUFS the returned size includes space for the terminator.
+    lmk_String result = buffer(size - 1);
+    status = uv_os_getenv(key, (char *)result.data, &size);
+    if (!status) {
+      result.length = size;
+      return result;
+    }
+  }
+  system_error(status);
+  return (lmk_String){0};
 }

@@ -26,6 +26,7 @@ struct lm_Task {
   void *capture;
   size_t width;
   lm_TaskState state;
+  bool manual;
   bool cancellationRequested;
   lm_Task *source;
   lm_Listener *listeners;
@@ -38,3 +39,5 @@ struct lm_Task {
 lm_Task *lm_prepare_task(lm_TaskWork work, void *capture, size_t width);
 void lm_start_task(lm_Task *handle);
 lm_Task *lm_source(lm_Task *handle);
+lmk_LandmarkError *lm_make_failure(lmk_String message, lmk_String trace,
+                                   lmk_String code);

@@ -78,17 +78,62 @@ static void run(lmk_Task *task, void *data) {
     lmk_task_complete(task);
 }
 
-lm_Task *lm_prepare_task(lm_TaskWork work, void *capture, size_t width) {
-    if (!work || !width) lm_fail("Invalid task work or result size");
+static lm_Task *new_result(size_t width) {
+    if (!width) lm_fail("Invalid task result size");
     lmk_Runtime *rt = current()->runtime;
     lm_Task *result = lm_new_block(sizeof(*result));
-    *result = (lm_Task){.owner = rt, .work = work, .capture = capture,
+    *result = (lm_Task){.owner = rt, .region = lm_destination(),
                         .width = width, .state = LM_TASK_PENDING,
                         .completion.state = lmk_CompleterPending};
-    result->region=lm_destination();
+    return result;
+}
+
+/* An unobserved manual result needs no scheduler pin. Its arena can be
+ * retired even if the producer discarded the completer without using it. */
+lm_Task *lm_task_pending(size_t width) {
+    lm_Task *result = new_result(width);
+    result->manual = true;
+    return result;
+}
+
+static bool can_settle(lm_Task *task) {
+    if (!task || !task->manual) lm_fail("Invalid task completer");
+    if (current()->runtime != task->owner) lm_fail("Task belongs to another event loop");
+    return task->state == LM_TASK_PENDING;
+}
+
+bool lm_task_resolve(lm_Task *task, const void *value, size_t width) {
+    if (!can_settle(task)) return false;
+    if (!value || width != task->width) lm_fail("Task result size mismatch");
+    void *storage = lmk_chunk_alloc(task->region, width, 0);
+    memcpy(storage, value, width);
+    lmk_completer_resolve(&task->completion, storage);
+    task->state = LM_TASK_COMPLETED;
+    publish_waiters(task);
+    return true;
+}
+
+bool lm_task_reject(lm_Task *task, lmk_String message, lmk_String trace,
+                    lmk_String code) {
+    if (!can_settle(task)) return false;
+    {
+        LM_FRAME(NULL, task->region);
+        task->error = lm_make_failure(message, trace, code);
+    }
+    task->completion.state = lmk_CompleterCancelled;
+    task->state = LM_TASK_FAILED;
+    publish_waiters(task);
+    return true;
+}
+
+lm_Task *lm_prepare_task(lm_TaskWork work, void *capture, size_t width) {
+    if (!work) lm_fail("Invalid task work");
+    lm_Task *result = new_result(width);
+    result->work = work;
+    result->capture = capture;
     lm_region_retain(result->region);
     lm_region_hold(result->region,capture);
-    rt->schedulerState.pendingResults++;
+    result->owner->schedulerState.pendingResults++;
     return result;
 }
 
@@ -168,9 +213,11 @@ bool lm_task_cancel(lm_Task *const *handle) {
         source->state=LM_TASK_CANCELLED;
         source->capture=NULL;
         source->completion.state=lmk_CompleterCancelled;
-        source->owner->schedulerState.pendingResults--;
+        // Only queued group jobs own a scheduler reservation and an arena pin.
+        bool reserved = !source->manual;
+        if (reserved) source->owner->schedulerState.pendingResults--;
         publish_waiters(source);
-        lm_region_release(source->region);
+        if (reserved) lm_region_release(source->region);
         return true;
     }
     producer->cancellationRequested = true;
@@ -248,7 +295,11 @@ static lm_AwaitStatus wait_for(lm_Task *source) {
         if (source->tail) source->tail->nextWaiter = self;
         else source->head = self;
         source->tail = self;
+        // Manual tasks have no scheduled producer. Count the actual wait so
+        // an orphaned await at loop shutdown is still diagnosed.
+        if (source->manual) self->runtime->schedulerState.pendingResults++;
         lmk_task_park();
+        if (source->manual) self->runtime->schedulerState.pendingResults--;
     }
     if (lm_task_should_cancel()) return LM_AWAIT_CALLER_CANCELLED;
     if (source->state == LM_TASK_CANCELLED) return LM_AWAIT_TARGET_CANCELLED;

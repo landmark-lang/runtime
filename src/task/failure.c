@@ -1,7 +1,7 @@
 /* Cooperative error transport. No longjmp crosses a task stack, a libuv
  * callback, or a scope with live cleanup. Generated checkpoints implement
  * propagation using ordinary returns and lexical error boundaries. */
-#include <lmk/values.h>
+#include "result.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -97,14 +97,21 @@ void lm_rethrow(lmk_LandmarkError *error) {
   task->propagating = true;
 }
 
-void lm_raise(lmk_String message, lmk_String trace, lmk_String code) {
+/* Capture the failure independently of propagation. A completer can fail
+ * its consumers while the task delivering the error continues normally. */
+lmk_LandmarkError *lm_make_failure(lmk_String message, lmk_String trace,
+                                   lmk_String code) {
   lmk_LandmarkError *error = lm_new_block(sizeof(*error));
   *error = (lmk_LandmarkError){
       .code = code, .message = message, .reason = lm_stack_trace(trace)};
   lm_region_hold(lm_destination(),message.data);
   lm_region_hold(lm_destination(),code.data);
   lm_region_hold(lm_destination(),error->reason.data);
-  lm_rethrow(error);
+  return error;
+}
+
+void lm_raise(lmk_String message, lmk_String trace, lmk_String code) {
+  lm_rethrow(lm_make_failure(message, trace, code));
 }
 
 lmk_LandmarkError *lm_take_failure(void) {

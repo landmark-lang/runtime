@@ -61,11 +61,30 @@ sources = [
     'src/types/reflect.c',
     'src/types/string.c',
     'src/types/values.c',
+    'src/types/number.c',
     'src/types/regex.c',
 
     # Linking entry point.
     'src/entry.c',
 ]
+
+# Optional modules use system providers only. The package compiler selects
+# these same sources when the generated program reaches a provider call.
+providers = []
+if host_machine.system() == 'darwin'
+    sources += ['src/types/digest.c']
+else
+    crypto = dependency('libcrypto', required : false)
+    if crypto.found()
+        sources += ['src/types/digest.c']
+        providers += [crypto]
+    endif
+endif
+xml = dependency('libxml-2.0', required : false)
+if xml.found()
+    sources += ['src/types/markup.c']
+    providers += [xml]
+endif
 
 # Building the entire thing.
 lmk_rt = static_library(
@@ -73,7 +92,7 @@ lmk_rt = static_library(
     install : true,
     c_args : lib_args,
     include_directories : incdir,
-    dependencies : [libuv]
+    dependencies : [libuv] + providers
 )
 
 # -------------------------------------------------------------------------
