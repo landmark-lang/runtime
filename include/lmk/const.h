@@ -12,6 +12,14 @@
 #include <ucontext.h>
 #include <uv.h>
 
+#ifdef __APPLE__
+// The Darwin signal headers can define a shorter ucontext_t if included
+// before _XOPEN_SOURCE. This silently changes task and scheduler offsets
+// across translation units. Require room for the embedded machine context.
+_Static_assert(sizeof(ucontext_t) >= sizeof(*((ucontext_t *)0)->uc_mcontext),
+               "Include Landmark runtime headers before Darwin signal headers");
+#endif
+
 #define LMK_OBJ_MAGIC0 (0xDE)
 #define LMK_OBJ_MAGIC1 (0xAD)
 #define LMK_OBJ_MAGIC2 (0xFEED)

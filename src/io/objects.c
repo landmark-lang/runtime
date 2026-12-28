@@ -1,7 +1,7 @@
 /* Landmark I/O bridge. Each call captures values before enqueueing. Native
  * requests use a temporary lifetime, while handles and returned values live
  * as long as their Landmark aliases. Only the owning loop mutates them. */
-#include <lmk/values.h>
+#include "../task/result.h"
 #include <lmk/landmark_tcp.h>
 #include <lmk/landmark_udp.h>
 #include <lmk/landmark_fs.h>
@@ -12,6 +12,37 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+/* Parse only complete literals. uv_inet_pton accepts a C string, so
+ * exclude embedded zeroes and scoped IPv6 suffixes before conversion.
+ * Copy the result out of aligned scratch space only on success. */
+lmk_Array lm_ip_parse(lmk_String text) {
+    char literal[INET6_ADDRSTRLEN];
+    if (!text.length || text.length >= sizeof(literal) ||
+        memchr(text.data, 0, text.length) || memchr(text.data, '%', text.length))
+        return (lmk_Array){0};
+    memcpy(literal, text.data, text.length);
+    literal[text.length] = 0;
+    struct in_addr v4;
+    struct in6_addr v6;
+    if (!uv_inet_pton(AF_INET, literal, &v4))
+        return lm_array(&v4, 4, 1);
+    if (!uv_inet_pton(AF_INET6, literal, &v6))
+        return lm_array(&v6, 16, 1);
+    return (lmk_Array){0};
+}
+
+/* Use the same network byte order as the socket and DNS adapters. */
+lmk_String lm_ip_format(lmk_Array bytes) {
+    if (bytes.width != 1 || !bytes.data ||
+        (bytes.length != 4 && bytes.length != 16))
+        lm_fail("Invalid IP address bytes");
+    char text[INET6_ADDRSTRLEN];
+    int family = bytes.length == 4 ? AF_INET : AF_INET6;
+    if (uv_inet_ntop(family, bytes.data, text, sizeof(text)))
+        lm_fail("IP address formatting failed");
+    return lm_text(text, strlen(text));
+}
 
 typedef enum {
     TCP_LISTEN,
@@ -118,9 +149,10 @@ static void forget(lm_IO *io) {
 static void dispose(void *raw){
     lm_IO *io=raw;
     if(!io->link)return;
+    // Restore terminal settings before uv_close can invalidate the fd.
+    forget(io);
     if(io->base)lmk_uv_handle_close(io->base);
     else if(io->fd>=0)close(io->fd);
-    forget(io);
 }
 
 /* Idle listeners are unreferenced. An outstanding accept holds a loop
@@ -129,6 +161,27 @@ void lm_io_shutdown(lmk_Runtime *runtime) {
     while (runtime->ioObjects) {
         dispose(runtime->ioObjects);
     }
+}
+
+/* Keep each pipe in an independent native arena through uv_close. The
+ * Landmark object, outstanding reads and writes use the usual I/O ledger. */
+lm_IO *lm_process_pipe(uv_stream_t **stream) {
+    lmk_Runtime *rt = lmk_task_current()->runtime;
+    lm_IO *io = object(rt);
+    lmk_Lifetime *resource = lmk_lifetime_new(rt->owner);
+    lmk_Context ctx = {.staticLifetime = __static};
+    io->base = &lmk_uv_pipe_new(resource, rt->owner, ctx, 0)->base;
+    bool opened = atomic_load(&io->base->open);
+    lmk_lifetime_retire(resource);
+    if (!opened) return NULL;
+    track(io);
+    *stream = (uv_stream_t *)io->base->handle;
+    return io;
+}
+
+/* Cancellation can originate in a libuv callback without a current task. */
+void lm_process_pipe_close(lm_IO *io) {
+    if (io) dispose(io);
 }
 
 static lm_IO *checked(lm_IO *const *self) {
@@ -140,8 +193,7 @@ static lm_IO *checked(lm_IO *const *self) {
 void lm_io_close(lm_IO *const *self) {
     lm_IO *io = checked(self);
     if (io->closed) return;
-    lmk_uv_handle_close(io->base);
-    forget(io);
+    dispose(io);
 }
 
 int64_t lm_io_local_port(lm_IO *const *self) { return checked(self)->localPort; }

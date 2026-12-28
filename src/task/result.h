@@ -31,10 +31,17 @@ struct lm_Task {
   lm_Task *source;
   lm_Listener *listeners;
   bool drainOnCancel;
+  /* A native operation can own several events. Its cancellation hook
+   * requests shutdown. Only the last close callback wakes its producer. */
+  void (*cancelWork)(void *capture);
   void *worker;
   lm_Group *drainingGroup;
   lmk_LandmarkError *error;
 };
+
+/* Create an unconnected, tracked pipe and lend it to uv_spawn. */
+lm_IO *lm_process_pipe(uv_stream_t **stream);
+void lm_process_pipe_close(lm_IO *io);
 
 lm_Task *lm_prepare_task(lm_TaskWork work, void *capture, size_t width);
 void lm_start_task(lm_Task *handle);

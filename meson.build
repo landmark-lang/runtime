@@ -54,6 +54,7 @@ sources = [
     'src/task/runtime.c',
     'src/task/result.c',
     'src/task/coordination.c',
+    'src/task/process.c',
     'src/task/worker.c',
     'src/task/failure.c',
 
@@ -191,3 +192,14 @@ region_test = executable('test_regions', 'tests/regions.c',
     dependencies : example_deps,
 )
 test('lifetime ownership and parked tasks', region_test, timeout : 20)
+
+# Keep provider instrumentation in a separate process. OpenSSL hooks must
+# be installed before the first digest operation and cannot be shared.
+if host_machine.system() == 'darwin' or crypto.found()
+    provider_bench = executable('bench_provider', 'tests/provider.c',
+        include_directories : incdir,
+        link_with : lmk_rt,
+        dependencies : example_deps + providers,
+    )
+    benchmark('seeded lookup allocations', provider_bench)
+endif

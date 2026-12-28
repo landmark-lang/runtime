@@ -58,6 +58,10 @@ uint8_t lm_byte_at(const lmk_String *s, int64_t index);
 lmk_Array lm_parse_markup(lmk_String input, bool html);
 lmk_Array lm_random_bytes(int64_t count);
 lmk_Array lm_crypto_sha256(lmk_Array data);
+/* Per-map keyed hashes. Inputs are borrowed only for this call. */
+int64_t lm_bucket_int(lmk_Array seed, int64_t key);
+int64_t lm_bucket_string(lmk_Array seed, lmk_String key);
+int64_t lm_bucket_bytes(lmk_Array seed, lmk_Array data);
 lmk_Array lm_crypto_hmac256(lmk_Array key, lmk_Array data);
 lmk_String lm_text_range(lmk_String data, int64_t start, int64_t end);
 lmk_String lm_string_bytes(lmk_Array data);
@@ -134,6 +138,19 @@ lm_Mutex *lm_mutex_new(void);
 void lm_mutex_acquire(lm_Mutex *const *self);
 void lm_mutex_release(lm_Mutex *const *self);
 void lm_mutex_detach(lmk_Task *task);
+
+/* Private by-value bindings for FIFO admission to compound operations. */
+void lm_admit(lm_Mutex *gate);
+void lm_depart(lm_Mutex *gate);
+bool lm_may_enter(lm_Mutex *gate);
+
+/* An event-loop generation changes on each broadcast. The observed
+ * generation prevents losing a wakeup between testing and parking. */
+typedef struct lm_Condition lm_Condition;
+lm_Condition *lm_condition_new(void);
+int64_t lm_condition_generation(lm_Condition *const *self);
+void lm_condition_wait(lm_Condition *const *self, int64_t observed);
+void lm_condition_notify_all(lm_Condition *const *self);
 typedef struct lm_Group lm_Group;
 typedef struct lm_Cancellation lm_Cancellation;
 lm_Group *lm_group_new(int64_t limit);
@@ -168,8 +185,28 @@ lm_Task *lm_task_catch(lm_Task *source, lm_TaskCatchWork work, void *capture,
 
 /* Opaque, loop-owned Landmark I/O objects. A receiver is the address of
  * the shared object pointer, following the ordinary Landmark method ABI. */
+/* Immutable output from one reaped child. All three streams are handled
+ * by the owner loop. No handle escapes into the returned result. */
+typedef struct lm_ProcessOutput lm_ProcessOutput;
+lm_Task *lm_process_run(lmk_String program, lmk_Array args, lmk_String input);
+int64_t lm_process_code(lm_ProcessOutput *const *self);
+int64_t lm_process_signal(lm_ProcessOutput *const *self);
+lmk_String lm_process_stdout(lm_ProcessOutput *const *self);
+lmk_String lm_process_stderr(lm_ProcessOutput *const *self);
 typedef struct lm_IO lm_IO;
+
+/* Streaming subprocesses share the ordinary stream I/O adapter. */
+typedef struct lm_Child lm_Child;
+lm_Child *lm_process_start(lmk_String program, lmk_Array args);
+lm_IO *lm_child_input(lm_Child *const *self);
+lm_IO *lm_child_output(lm_Child *const *self);
+lm_IO *lm_child_error(lm_Child *const *self);
+lm_Task *lm_child_wait(lm_Child *const *self);
+void lm_child_close(lm_Child *const *self);
 void lm_io_shutdown(lmk_Runtime *runtime);
+/* Pure numeric address conversion. Both results use the selected arena. */
+lmk_Array lm_ip_parse(lmk_String text);
+lmk_String lm_ip_format(lmk_Array bytes);
 lm_Task *lm_tcp_listen(lmk_String address, int64_t port, int64_t backlog);
 lm_Task *lm_tcp_accept(lm_IO *const *self);
 int64_t lm_io_local_port(lm_IO *const *self);
@@ -194,6 +231,14 @@ lm_Task *lm_pipe_connect(lmk_String path);
 lm_Task *lm_dns_resolve(lmk_String host);
 lm_Task *lm_dns_all(lmk_String host);
 lm_Task *lm_dns_reverse(lmk_String address);
+/* Report the target's path syntax, independent of the build host. */
+static inline bool lm_windows_paths(void) {
+#ifdef _WIN32
+  return true;
+#else
+  return false;
+#endif
+}
 lm_Task *lm_file_open(lmk_String path);
 lm_Task *lm_file_update(lmk_String path);
 lm_Task *lm_file_create(lmk_String path);

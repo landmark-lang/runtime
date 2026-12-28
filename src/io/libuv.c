@@ -325,6 +325,13 @@ static void __lmk_uv_on_fs(uv_fs_t* req) {
                 entry->name = __lmk_uv_copy_text(request->lifetime, entry->name);
                 request->entryCount++;
             }
+            // Unix libuv releases the previous dirent on the next call.
+            // Consume EOF too, otherwise the last dirent can leak on Linux.
+            if (result > 0) {
+                uv_dirent_t end;
+                int status = uv_fs_scandir_next(req, &end);
+                if (status != UV_EOF) result = status < 0 ? status : UV_EIO;
+            }
         }
     }
     uv_fs_req_cleanup(req);

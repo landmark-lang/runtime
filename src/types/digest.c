@@ -44,15 +44,51 @@ lmk_Array lm_crypto_sha256(lmk_Array data) {
     return out;
 }
 
-lmk_Array lm_crypto_hmac256(lmk_Array key, lmk_Array data) {
-    lmk_Array out = lm_array(NULL, 32, 1);
+/* Keep the provider and failure path identical for public tags and map
+ * buckets. The caller chooses either arena storage or stack scratch. */
+static bool authenticate(lmk_Array key, const unsigned char *data, size_t size,
+                         unsigned char out[32]) {
 #ifdef __APPLE__
-    CCHmac(kCCHmacAlgSHA256, bytes(key), key.length, bytes(data), data.length, out.data);
+    CCHmac(kCCHmacAlgSHA256, bytes(key), key.length, data, size, out);
+    return true;
 #else
     unsigned int length;
-    if (key.length > INT_MAX ||
-        !HMAC(EVP_sha256(), bytes(key), (int)key.length, bytes(data), data.length,
-              out.data, &length) || length != 32) return failure();
+    return key.length <= INT_MAX &&
+           HMAC(EVP_sha256(), bytes(key), (int)key.length, data, size, out,
+                &length) && length == 32;
 #endif
+}
+
+lmk_Array lm_crypto_hmac256(lmk_Array key, lmk_Array data) {
+    lmk_Array out = lm_array(NULL, 32, 1);
+    if (!authenticate(key, bytes(data), data.length, out.data)) return failure();
     return out;
+}
+
+/* Match the original map's first seven digest bytes in big-endian
+ * order. No buffer is shared across tasks or kept by the table. */
+static int64_t bucket(lmk_Array seed, const unsigned char *data, size_t size) {
+    unsigned char tag[32];
+    if (!authenticate(seed, data, size, tag)) {
+        failure();
+        return 0;
+    }
+    int64_t code = 0;
+    for (size_t i = 0; i < 7; ++i) code = (code << 8) | tag[i];
+    return code;
+}
+
+int64_t lm_bucket_bytes(lmk_Array seed, lmk_Array data) {
+    return bucket(seed, bytes(data), data.length);
+}
+
+int64_t lm_bucket_string(lmk_Array seed, lmk_String key) {
+    return bucket(seed, key.length ? key.data : (const unsigned char *)"", key.length);
+}
+
+int64_t lm_bucket_int(lmk_Array seed, int64_t key) {
+    unsigned char data[8];
+    for (size_t i = 0; i < sizeof data; ++i)
+        data[i] = (unsigned char)((uint64_t)key >> (i * 8));
+    return bucket(seed, data, sizeof data);
 }

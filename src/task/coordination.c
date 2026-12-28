@@ -377,6 +377,23 @@ void lm_mutex_release(lm_Mutex *const *self) {
     lm_mutex_detach(lock->owner);
 }
 
+/* Mutexes and conditions share the cancellation path. The task can
+ * occupy only one wait list, and detach always clears both links. */
+static void park_waiter(lm_Mutex *lock, lmk_Task *task) {
+  task->waitingMutex = lock;
+  task->prevWaiter = lock->tail;
+  if (lock->tail)
+    lock->tail->nextWaiter = task;
+  else
+    lock->head = task;
+  lock->tail = task;
+  // Entry and finalizer tasks have no result handle. Account for their
+  // waits too, so an orphaned condition diagnoses a stalled loop.
+  lock->loop->schedulerState.pendingResults++;
+  lmk_task_park();
+  lock->loop->schedulerState.pendingResults--;
+}
+
 void lm_mutex_acquire(lm_Mutex *const *self) {
   lm_Mutex *lock = *self;
   lmk_Task *task = lmk_task_current();
@@ -388,15 +405,56 @@ void lm_mutex_acquire(lm_Mutex *const *self) {
     lock->owner = task;
     return;
   }
-  task->waitingMutex = lock;
-  task->prevWaiter = lock->tail;
-  if (lock->tail)
-    lock->tail->nextWaiter = task;
-  else
-    lock->head = task;
-  lock->tail = task;
-  lmk_task_park();
+  park_waiter(lock, task);
   // Cancellation may race the handoff, before the generated defer exists.
   if (lm_task_should_cancel() && lock->owner == task)
     lm_mutex_release(self);
+}
+
+/* Conditions use the intrusive queue without assigning a mutex owner.
+ * Checking the generation and parking are atomic on this event loop.
+ * No task runs user code during a broadcast. */
+struct lm_Condition {
+  lm_Mutex waiters;
+  int64_t generation;
+};
+
+lm_Condition *lm_condition_new(void) {
+  lm_Condition *event = lm_new_block(sizeof(*event));
+  *event = (lm_Condition){.waiters.loop = lmk_task_current()->runtime};
+  return event;
+}
+
+static lm_Condition *condition(lm_Condition *const *self) {
+  if (!self || !*self || (*self)->waiters.loop != lmk_task_current()->runtime)
+    lm_fail("Invalid condition");
+  return *self;
+}
+
+int64_t lm_condition_generation(lm_Condition *const *self) {
+  return condition(self)->generation;
+}
+
+void lm_condition_wait(lm_Condition *const *self, int64_t observed) {
+  lm_Condition *event = condition(self);
+  if (observed == event->generation)
+    park_waiter(&event->waiters, lmk_task_current());
+}
+
+void lm_condition_notify_all(lm_Condition *const *self) {
+  lm_Condition *event = condition(self);
+  event->generation = event->generation == INT64_MAX ? 0 : event->generation + 1;
+  while (event->waiters.head)
+    lm_mutex_detach(event->waiters.head);
+}
+
+/* Reuse the same FIFO handoff and cancellation path as withLock without
+ * allocating a closure for every channel operation. Nonblocking callers
+ * may proceed only if no other task has reserved the next turn. */
+void lm_admit(lm_Mutex *gate) { lm_mutex_acquire(&gate); }
+void lm_depart(lm_Mutex *gate) { lm_mutex_release(&gate); }
+bool lm_may_enter(lm_Mutex *gate) {
+  if (!gate || gate->loop != lmk_task_current()->runtime)
+    lm_fail("Invalid admission gate");
+  return !gate->owner || gate->owner == lmk_task_current();
 }

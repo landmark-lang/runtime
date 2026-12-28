@@ -5,6 +5,7 @@
 - [Architecture Relationship](#architecture-relationship)
 - [Scheduling Rules](#scheduling-rules)
 - [Async Concurrency Model — Non-Blocking Timers](#async-concurrency-model--non-blocking-timers)
+- [Task coordination and child processes](#task-coordination-and-child-processes)
 - [Lifetime Guardrails](#lifetime-guardrails)
 - [Hierarchical Memory Safety & Runtime Reflection](#hierarchical-memory-safety--runtime-reflection)
 - [Core Runtime APIs](#core-runtime-apis)
@@ -149,9 +150,23 @@ lmk_dns_resolve_task(scope, "example.com", "80", null);
 
 Reflection also provides null-terminated string helpers (`lmk_reflect_get_property_str`, `lmk_reflect_get_method_str`, `lmk_reflect_invoke_method_str`) so callers no longer need to manually pass `strlen(...)` for common lookups.
 
+## Task coordination and child processes
+
+The owner loop in [coordination.c](src/task/coordination.c) uses one intrusive waiter list implementation for mutexes and conditions. Cancelling a parked task detaches it before enqueueing it. A broadcast advances the generation and detaches all current waiters. An older observed generation makes a subsequent wait return immediately. Orphaned waits count as unfinished work even in the entry task and global finalizers.
+
+[Process capture](src/task/process.c) runs on the owner loop with a libuv child handle and three pipes. The command stores a snapshot of the argument vector and keeps the input arena alive for the write. A temporary arena holds the native handles and separate, bounded output blocks. Only the final close callback schedules the producer to publish its result and retire this arena. Cancellation closes all local pipe ends, asks the operating system to terminate the direct child and waits for the exit callback. It does not kill a process group.
+
+Streaming children expose three ordinary tracked I/O objects. Each pipe owns a separate native lifetime through its close callback. The exit task pins the child until libuv reaps it and closes the process handle, including when cancellation precedes the producer's first scheduled turn. A successful wait leaves unread bytes available until pipe or owner closure. See [streaming subprocess output](../std/FOUNDATIONS.md#streaming-subprocess-output).
+
+The typed channel reserves independent FIFO turns for senders and receivers. The read-write lock reserves one FIFO turn for each acquisition and releases that turn before running user code. The mutex handoff path handles cancellation both while queued and after ownership has transferred.
+
+On POSIX, hosted startup ignores `SIGPIPE` if its disposition was the default. An early child exit can then produce a write error without terminating Landmark. This affects the entire process. Embedders using their own entry point must arrange their own broken-pipe handling. Include Landmark runtime headers before system signal headers so every translation unit agrees on the Darwin `ucontext_t` layout.
+
 ## Lifetime Guardrails
 
 ABI 3 allocates generated values in growable linked lifetime arenas. `lm_Frame` belongs to the executing task and restores its parent on every exit. `lm_region_retain` and `lm_region_release` count owners of a whole lifetime. `lm_region_hold` records a typed dependency on storage, including interior addresses. Cyclic dependencies share one count. Only the owning event loop changes this graph.
+
+Receiver ownership is resolved lazily when a method uses `__object` or a storage barrier. A nested stack receiver inherits the outer receiver's placement. A simple comparison can run without creating an arena for its caller. `Context::createdLifetimes()` reads the per-thread cumulative counter, including retired lifetimes. Use it alongside `activeLifetimes()` and `reservedBytes()` to distinguish temporary scopes from retained storage.
 
 A task retains the submission arena while queued and running. A separate native scratch arena holds libuv request state until the last callback finishes. Idle I/O objects close when their arena retires. An explicit close remains useful for observing errors and releasing descriptors early.
 

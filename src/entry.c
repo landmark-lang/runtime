@@ -1,5 +1,7 @@
-#include <stdbool.h>
+// Load the runtime feature macros before system headers. On Darwin the
+// layout of ucontext_t depends on _XOPEN_SOURCE at the first include.
 #include <lmk/values.h>
+#include <signal.h>
 
 /**
  * The external main function that the Landmark function would call to actually start running the user's code. Everything
@@ -50,6 +52,13 @@ static void destroy_globals(lmk_Task *task,void *unused) {
 }
 
 int main(int argc, char** args) {
+#ifdef SIGPIPE
+    // A subprocess can exit while libuv is still writing stdin. Let the
+    // write callback handle EPIPE without replacing a host signal handler.
+    struct sigaction action;
+    if (sigaction(SIGPIPE, NULL, &action) == 0 && action.sa_handler == SIG_DFL)
+        signal(SIGPIPE, SIG_IGN);
+#endif
     // First, set up the program arguments and all other variables that might be used in this function and during the
     // ENTIRE lifetime of the application.
     __static = lmk_lifetime_newClass(null, lmk_LifetimeStatic, null);

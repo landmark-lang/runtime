@@ -229,6 +229,8 @@ bool lm_task_cancel(lm_Task *const *handle) {
      * itself. Only an explicitly detached waiter needs a new wakeup here. */
     if (producer->waitingMutex) {
         lm_mutex_detach(producer);
+    } else if (source->cancelWork) {
+        source->cancelWork(source->capture);
     } else if (source->worker) {
         lm_worker_cancel(source->worker);
     } else if (producer->waitingHandle) {

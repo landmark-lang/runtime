@@ -59,6 +59,7 @@ void lm_region_grew(lmk_Lifetime *l, size_t extra) {
   if (l->region && l != __static)
     account(extra);
 }
+int64_t lm_region_created(void) { return (int64_t)created; }
 int64_t lm_region_count(void) { return (int64_t)active; }
 int64_t lm_region_total(void) { return (int64_t)reserved; }
 int64_t lm_region_bytes(lmk_Lifetime *const *l) {
@@ -318,6 +319,29 @@ lmk_Lifetime *lm_caller(void) {
   lm_Frame *f = current_frame();
   return f ? destination(f->parent) : base();
 }
+/* Looking up a receiver must not create an arena in its caller merely
+ * to compare a number or read a field. Resolve stack ownership only at
+ * an actual placement or write barrier. A receiver nested in another
+ * receiver inherits that outer object's owner, even across helper calls.
+ * Walk the frame chain iteratively so deep call stacks remain bounded. */
+static lmk_Lifetime *receiver_owner(lm_Frame *frame) {
+  if (frame->object)
+    return frame->object;
+  lmk_Chunk *c = lmk_alloc_resolve_storage(frame->receiver);
+  if (c)
+    return frame->object = c->lifetime;
+  lm_Frame *owner = frame;
+  for (lm_Frame *p = frame->parent; p; p = p->parent) {
+    uintptr_t start = (uintptr_t)p->receiver;
+    uintptr_t addr = (uintptr_t)owner->receiver;
+    if (p->extent && addr >= start && addr - start < p->extent) {
+      if (p->object)
+        return frame->object = p->object;
+      owner = p;
+    }
+  }
+  return frame->object = destination(owner->parent);
+}
 lmk_Lifetime *lm_region_of(const void *ptr) {
   lmk_Chunk *c = lmk_alloc_resolve_storage(ptr);
   if (c)
@@ -326,15 +350,15 @@ lmk_Lifetime *lm_region_of(const void *ptr) {
   for (lm_Frame *f = current_frame(); f; f = f->parent) {
     uintptr_t start = (uintptr_t)f->receiver;
     if (f->extent && address >= start && address - start < f->extent)
-      return f->object;
+      return receiver_owner(f);
   }
   return lm_destination();
 }
 lmk_Lifetime *lm_object(void) {
   lm_Frame *f = current_frame();
-  if (!f || !f->object)
+  if (!f || !f->receiver)
     lm_fail("__object outside a receiver method");
-  return f->object;
+  return receiver_owner(f);
 }
 void lm_frame_enter(lm_Frame *f, const void *receiver, lmk_Lifetime *dest) {
   f->task = lmk_task_current();
@@ -342,7 +366,7 @@ void lm_frame_enter(lm_Frame *f, const void *receiver, lmk_Lifetime *dest) {
     return;
   f->parent = f->task->regionFrame;
   f->receiver = receiver;
-  f->object = receiver ? lm_region_of(receiver) : NULL;
+  f->object = NULL; /* Lazy, including for nested stack receivers. */
   f->destination = dest;
   f->task->regionFrame = f;
 }

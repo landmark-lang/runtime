@@ -41,6 +41,8 @@ int64_t lm_region_bytes(lmk_Lifetime *const *);
 int64_t lm_region_capacity(lmk_Lifetime *const *);
 int64_t lm_region_objects(lmk_Lifetime *const *);
 int64_t lm_region_refs(lmk_Lifetime *const *);
+/* Monotonic per-loop counter, including lifetimes already retired. */
+int64_t lm_region_created(void);
 int64_t lm_region_count(void);
 int64_t lm_region_total(void);
 bool lm_region_owns(lmk_Lifetime *const *, void *);
