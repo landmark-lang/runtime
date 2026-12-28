@@ -45,6 +45,15 @@ static void run(lmk_Task *task, void *data) {
         storage = lm_new_block(result->width);
         result->work(result->capture, storage);
     }
+    if (result->owner->isolated) {
+        if (result->previousProducer)
+            result->previousProducer->nextProducer = result->nextProducer;
+        else
+            result->owner->producers = result->nextProducer;
+        if (result->nextProducer)
+            result->nextProducer->previousProducer = result->previousProducer;
+        result->previousProducer = result->nextProducer = NULL;
+    }
     result->capture = NULL;
     result->producer = NULL;
     if (result->cancellationRequested || task->cancellationRequested) {
@@ -140,6 +149,11 @@ lm_Task *lm_prepare_task(lm_TaskWork work, void *capture, size_t width) {
 /* A group reserves a result immediately but allocates a coroutine stack
  * only when the job has a permit. A queued cancellation needs no stack. */
 void lm_start_task(lm_Task *result) {
+    if (result->owner->isolated) {
+        result->nextProducer = result->owner->producers;
+        if (result->nextProducer) result->nextProducer->previousProducer = result;
+        result->owner->producers = result;
+    }
     result->producer = lmk_task_spawn_resumable(result->owner, run, result, result->region, NULL);
     result->producer->landmarkHandle = result;
 }
@@ -227,7 +241,9 @@ bool lm_task_cancel(lm_Task *const *handle) {
     if (producer->cleanupDepth) return true;
     /* A runnable task already has a queue entry. A running task can cancel
      * itself. Only an explicitly detached waiter needs a new wakeup here. */
-    if (producer->waitingMutex) {
+    if (producer->waitingChannel) {
+        lm_channel_cancel_wait(producer);
+    } else if (producer->waitingMutex) {
         lm_mutex_detach(producer);
     } else if (source->cancelWork) {
         source->cancelWork(source->capture);

@@ -511,10 +511,10 @@ static void __lmk_runtime_scheduler_tick(uv_idle_t* handle) {
 
         LMK_BENCH_BEGIN(dequeueStart);
         task = __lmk_runtime_local_pop(runtime);
-        if (is_undefined(task) && is_not_undefined(runtime->owner)) {
+        if (!runtime->isolated && is_undefined(task) && is_not_undefined(runtime->owner)) {
             task = __lmk_runtime_global_pop();
         }
-        if (is_undefined(task)) {
+        if (!runtime->isolated && is_undefined(task)) {
             task = __lmk_runtime_steal_from_peers(runtime);
         }
         LMK_BENCH_END($runtimeBench.dequeueNs, dequeueStart);
@@ -674,7 +674,7 @@ void lmk_task_release(lmk_Task* task) {
     uv_mutex_unlock(&$taskPoolLock);
 }
 
-void lmk_runtime_init(lmk_Runtime* runtime, uv_loop_t* loop, size_t budget) {
+int lmk_runtime_init(lmk_Runtime* runtime, uv_loop_t* loop, size_t budget) {
     memset(runtime, 0, sizeof(lmk_Runtime));
     runtime->loop = loop;
     runtime->schedulerState.executionBudget = budget == 0 ? 256 : budget;
@@ -682,14 +682,25 @@ void lmk_runtime_init(lmk_Runtime* runtime, uv_loop_t* loop, size_t budget) {
     atomic_init(&runtime->schedulerState.localSize, 0);
     atomic_init(&runtime->schedulerState.runnableCount, 0);
     runtime->schedulerState.currentTask = null;
-    uv_mutex_init(&runtime->schedulerState.localLock);
+    int status = uv_mutex_init(&runtime->schedulerState.localLock);
+    if (status) return status;
 
     // Collect time inside the I/O provider for EventLoop::idleNanoseconds.
     (void)uv_loop_configure(loop, UV_METRICS_IDLE_TIME);
-    uv_idle_init(loop, &runtime->scheduler);
+    status = uv_idle_init(loop, &runtime->scheduler);
+    if (status) {
+        uv_mutex_destroy(&runtime->schedulerState.localLock);
+        return status;
+    }
     runtime->scheduler.data = runtime;
 
-    uv_async_init(loop, &runtime->wake, __lmk_runtime_on_wake);
+    status = uv_async_init(loop, &runtime->wake, __lmk_runtime_on_wake);
+    if (status) {
+        uv_close((uv_handle_t*)&runtime->scheduler, NULL);
+        uv_run(loop, UV_RUN_NOWAIT);
+        uv_mutex_destroy(&runtime->schedulerState.localLock);
+        return status;
+    }
     runtime->wake.data = runtime;
     /*
      * Keep wake notifications functional but do not let this internal async
@@ -697,6 +708,7 @@ void lmk_runtime_init(lmk_Runtime* runtime, uv_loop_t* loop, size_t budget) {
      * Outstanding I/O requests/handles still keep the loop alive as expected.
      */
     uv_unref((uv_handle_t*)&runtime->wake);
+    return 0;
 }
 
 void lmk_runtime_shutdown(lmk_Runtime* runtime) {

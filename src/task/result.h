@@ -28,6 +28,8 @@ struct lm_Task {
   lm_TaskState state;
   bool manual;
   bool cancellationRequested;
+  /* Intrusive list of active producers on an isolated event loop. */
+  lm_Task *previousProducer, *nextProducer;
   lm_Task *source;
   lm_Listener *listeners;
   bool drainOnCancel;

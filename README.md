@@ -35,6 +35,16 @@ The execution chain is:
 - **Task** is the schedulable continuation. When libuv completes a request, the runtime re-enqueues the sleeping task on the owning scheduler.
 
 ## Scheduling Rules
+### Dedicated Landmark threads
+
+`Thread::start` returns a joining task on the calling loop. Its [runtime adapter](src/task/dedicated.c) creates an OS thread with a private scheduler and libuv loop. It initializes thread-local globals in a private static arena and excludes the loop from work stealing. Other loops cannot inspect that arena's allocation ledger. The joining task holds the input arenas until all child tasks and cleanup have drained. The child copies its result or error and signals the parent with `uv_async_send`. The parent reaps the OS thread and publishes the task outcome after the wake handle closes.
+
+Cancellation signals the child through a separate async handle. A mutex serializes cancellation with startup and shutdown. A task on the child loop cancels its live producers using their ordinary cancellation hooks. Native code and cleanup must cooperate before the join can complete.
+
+`IntChannel` uses a bounded ring with a mutex and FIFO queues of waiting senders and receivers. Buffered transfers and immediate attempts use no per-message allocation. A suspended operation registers an async handle on its own loop. Transfer, close and cancellation compete for a single waiter registration under the channel lock. Only the owner loop resumes the parked task, after the handle's close callback.
+
+The shared libuv pool defaults to `clamp(available CPUs - 1, 4, 64)`. Startup preserves an explicitly supplied `UV_THREADPOOL_SIZE`. Pool jobs execute isolated calculations, while dedicated Landmark threads execute ordinary resumable functions and can submit pool jobs.
+
 ### Standard threads
 - Each standard worker keeps a **local queue** for same-thread scheduling.
 - Standard workers also consume a **shared global queue** for cross-thread scheduling.
@@ -181,7 +191,7 @@ On POSIX, hosted startup ignores `SIGPIPE` if its disposition was the default. A
 
 ## Lifetime Guardrails
 
-ABI 3 allocates generated values in growable linked lifetime arenas. `lm_Frame` belongs to the executing task and restores its parent on every exit. `lm_region_retain` and `lm_region_release` count owners of a whole lifetime. `lm_region_hold` records a typed dependency on storage, including interior addresses. Cyclic dependencies share one count. Only the owning event loop changes this graph.
+ABI 4 allocates generated values in growable linked lifetime arenas. `lm_Frame` belongs to the executing task and restores its parent on every exit. `lm_region_retain` and `lm_region_release` count owners of a whole lifetime. `lm_region_hold` records a typed dependency on storage, including interior addresses. Cyclic dependencies share one count. Only the owning event loop changes this graph.
 
 Receiver ownership is resolved lazily when a method uses `__object` or a storage barrier. A nested stack receiver inherits the outer receiver's placement. A simple comparison can run without creating an arena for its caller. `Context::createdLifetimes()` reads the per-thread cumulative counter, including retired lifetimes. Use it alongside `activeLifetimes()` and `reservedBytes()` to distinguish temporary scopes from retained storage.
 
@@ -434,6 +444,12 @@ The `SIMD lanes and ASCII ranges` test checks all byte operand pairs and short r
 - Pipe: `lmk_uv_pipe_new`, `lmk_uv_pipe_bind`, `lmk_uv_pipe_open`, `lmk_uv_pipe_connect`, `lmk_uv_pipe_accept`
 - TTY: `lmk_uv_tty_new`, `lmk_uv_tty_set_mode`, `lmk_uv_tty_reset_mode`
 - Shared stream ops: `lmk_uv_stream_read`, `lmk_uv_stream_write`, `lmk_uv_stream_shutdown`
+
+### TLS over TCP
+
+`std:net/tls` schedules DNS lookups, TCP operations and task cancellation through the existing Landmark APIs. The optional OpenSSL 3 adapter in `src/io/tls.c` consumes and produces encrypted bytes through memory BIOs. It never owns a descriptor or starts another event loop. Meson includes the adapter when the OpenSSL dependency is available.
+
+`lm_tls_profile` loads credentials and trust roots synchronously. Each `lm_tls_session` holds the profile's arena for the lifetime of the ALPN callback and owns a separate pair of queues. The Landmark driver drains pending output after each handshake or record operation, then supplies more TCP input when necessary. An empty provider read needs more input unless `lm_tls_eof` reports an authenticated close. The driver sends the local close alert with `lm_tls_shutdown`. Explicit close and the arena finalizer share the same idempotent `lm_tls_close` function.
 
 ### Datagram/network
 - UDP: `lmk_uv_udp_new`, `lmk_uv_udp_bind`, `lmk_uv_udp_connect`, `lmk_uv_udp_send`, `lmk_uv_udp_recv`

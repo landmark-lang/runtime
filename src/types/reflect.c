@@ -17,8 +17,10 @@ typedef struct __lmk_ReflectPropertyCache {
     lmk_ReflectPropertyCacheEntry* entries;
 } lmk_ReflectPropertyCache;
 
-static lmk_ReflectPropertyCache* $reflectPropertyCaches = null;
-static size_t $reflectPropertyCacheCapacity = 0;
+/* The immutable descriptors outlive all threads. Their lazy lookup caches
+ * are allocated in the calling loop's static arena and retire with it. */
+static _Thread_local lmk_ReflectPropertyCache* $reflectPropertyCaches = null;
+static _Thread_local size_t $reflectPropertyCacheCapacity = 0;
 
 static size_t __lmk_reflect_next_pow2(size_t value) {
     size_t out = 1;

@@ -162,7 +162,9 @@ static int start(Process *p, Command *cmd) {
                                   .exit_cb = exited,
                                   .stdio_count = 3,
                                   .stdio = io};
+  lm_environment_lock();
   int status = uv_spawn(loop, &p->child, &options);
+  lm_environment_unlock();
   /* libuv may have initialized the process handle even on ENOENT. */
   if (p->child.type == UV_PROCESS) {
     p->child.data = p;
@@ -346,8 +348,10 @@ lm_Child *lm_process_start(lmk_String program, lmk_Array args) {
                                     .exit_cb = child_exited,
                                     .stdio_count = 3,
                                     .stdio = io};
+    lm_environment_lock();
     status =
         uv_spawn(lmk_task_current()->runtime->loop, &child->process, &options);
+    lm_environment_unlock();
     if (child->process.type == UV_PROCESS) {
       child->process.data = child;
       child->running = uv_is_active((uv_handle_t *)&child->process);

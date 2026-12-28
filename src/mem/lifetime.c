@@ -168,6 +168,7 @@ lmk_Lifetime* lmk_lifetime_newClass(lmk_Thread* thread, lmk_LifetimeClass klass,
     lmk_Lifetime* lifetime = (lmk_Lifetime*)lmk_libc_malloc(sizeof(lmk_Lifetime));
 
     // This is fair enough.
+    lifetime->ledgerOwner = uv_thread_self();
     lifetime->head = null;
     lifetime->tail = null;
     lifetime->length = 0;
@@ -594,10 +595,11 @@ lmk_Chunk* lmk_alloc_resolve_storage(const void* address) {
         return null;
     }
 
+    uv_thread_t caller = uv_thread_self();
     uv_mutex_lock(&lifetimeRegistryLock);
     for (size_t i = 0; i < lifetimeRegistryCount; i++) {
         lmk_Lifetime* lifetime = lifetimeRegistry[i];
-        if (is_undefined(lifetime) ||
+        if (is_undefined(lifetime) || !uv_thread_equal(&caller, &lifetime->ledgerOwner) ||
             !atomic_load_explicit(&lifetime->alive, memory_order_acquire)) {
             continue;
         }

@@ -2,6 +2,8 @@
 // layout of ucontext_t depends on _XOPEN_SOURCE at the first include.
 #include <lmk/values.h>
 #include <signal.h>
+#include <stdlib.h>
+#include <stdio.h>
 
 /**
  * The external main function that the Landmark function would call to actually start running the user's code. Everything
@@ -14,7 +16,7 @@ extern void lmk_main(lmk_Environment* env);
 int $objectCount = 0;
 lmk_TypeTable* $typeTable = null;
 lmk_Thread* $mainThread = null;
-lmk_Lifetime* __static = null;
+_Thread_local lmk_Lifetime* __static = null;
 
 /**
  * Task callback that wraps the user's lmk_main entry point.
@@ -40,10 +42,21 @@ static void __lmk_run_main_as_task(lmk_Task* task, void* data) {
 /**
  * The entry point for all Landmark programs. Sets up the state and environment in order to prepare any Landmark app for the correct behavior when it is started up.
  */
-static void (*globalCleanup)(void);
+/* Each loop runs the compiled global initializers once in its own arena.
+ * The initializer pointer is published before the first thread is created. */
+static void (*globalInit)(void);
+static _Thread_local void (*globalCleanup)(void);
+void lm_register_global_init(void (*init)(void)) { globalInit = init; }
+void lm_init_loop_globals(void) {
+    if (!globalInit) return;
+    lmk_Runtime *rt = lmk_task_current()->runtime;
+    rt->initializingGlobals = true;
+    globalInit();
+    rt->initializingGlobals = false;
+}
 void lm_register_global_cleanup(void (*cleanup)(void)) { globalCleanup=cleanup; }
 
-static void destroy_globals(lmk_Task *task,void *unused) {
+void lm_destroy_loop_globals(lmk_Task *task,void *unused) {
     (void)unused;
     if(globalCleanup)globalCleanup();
     lm_region_shutdown();
@@ -52,6 +65,17 @@ static void destroy_globals(lmk_Task *task,void *unused) {
 }
 
 int main(int argc, char** args) {
+    /* libuv reads this process-wide setting when the first pool job starts.
+     * Configure it before any loop, DNS, filesystem or user initialization. */
+    if (!getenv("UV_THREADPOOL_SIZE")) {
+        char size[4];
+        int workers = lm_default_pool_size(lm_parallelism());
+        snprintf(size, sizeof size, "%d", workers);
+        if (uv_os_setenv("UV_THREADPOOL_SIZE", size)) {
+            fputs("Cannot configure libuv worker pool\n", stderr);
+            return EXIT_FAILURE;
+        }
+    }
 #ifdef SIGPIPE
     // A subprocess can exit while libuv is still writing stdin. Let the
     // write callback handle EPIPE without replacing a host signal handler.
@@ -73,7 +97,8 @@ int main(int argc, char** args) {
 
     // Execute the contents of this thread.
     lmk_task_pool_init(2048);
-    lmk_thread_setup($mainThread);
+    if (lmk_thread_setup($mainThread))
+        lm_fail("Cannot initialize primary event loop");
 
     // ---------------------------------------------------------------
     // BOOTSTRAP: Wrap lmk_main in a Task Control Block and enqueue it.
@@ -109,7 +134,7 @@ int main(int argc, char** args) {
     }
     __lmk_runtime_invoke_on_exit($mainThread, result);
     {
-        lmk_task_spawn_resumable($mainThread->runtime,destroy_globals,NULL,__static,NULL);
+        lmk_task_spawn_resumable($mainThread->runtime,lm_destroy_loop_globals,NULL,__static,NULL);
         result=uv_run($mainThread->eventLoop,UV_RUN_DEFAULT);
         if ($mainThread->runtime->schedulerState.pendingResults)
             lm_fail("Global cleanup left unfinished tasks");
@@ -121,6 +146,7 @@ int main(int argc, char** args) {
         uv_run($mainThread->eventLoop, UV_RUN_NOWAIT);
     }
     uv_loop_close($mainThread->eventLoop);
+    uv_mutex_destroy(&$mainThread->runtime->schedulerState.localLock);
     lmk_task_pool_deinit();
     lmk_lifetime_dealloc(__static);
     __static = null;

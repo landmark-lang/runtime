@@ -12,6 +12,9 @@ static inline bool lm_nan(double x) { return isnan(x); }
 
 /* Program finalizers run in their own resumable task after all ordinary
  * producers have drained. They may use the same I/O API as local drops. */
+void lm_register_global_init(void (*init)(void));
+void lm_init_loop_globals(void);
+void lm_destroy_loop_globals(lmk_Task *task, void *unused);
 void lm_register_global_cleanup(void (*cleanup)(void));
 void *lm_box_owned(const void *src, size_t width, int type,
                    lmk_destructor drop);
@@ -147,6 +150,11 @@ typedef struct lm_Atomic lm_Atomic;
 typedef struct lm_Channel lm_Channel;
 lm_Task *lm_parallel(lm_TaskWork work, const void *input, size_t inputWidth,
                      size_t outputWidth);
+/* Launch a separate scheduler. Only the typed adapter and its checked
+ * input cross to the new thread. The result task stays on the parent. */
+lm_Task *lm_thread_start(lm_TaskWork work, const void *input, size_t inputWidth,
+                         size_t outputWidth);
+int64_t lm_thread_id(void);
 void lm_worker_cancel(void *job);
 bool lm_worker_cancelled(void);
 void lm_worker_trap(const char *message);
@@ -159,6 +167,11 @@ lm_Channel *lm_channel_new(int64_t capacity);
 bool lm_channel_send(lm_Channel *const *self, int64_t value);
 bool lm_channel_receive(lm_Channel *const *self, int64_t *out);
 int64_t lm_channel_receive_or(lm_Channel *const *self, int64_t fallback);
+bool lm_channel_wait_send(lm_Channel *const *self, int64_t value);
+bool lm_channel_wait_receive(lm_Channel *const *self, int64_t *out);
+bool lm_channel_closed(lm_Channel *const *self);
+int64_t lm_channel_size(lm_Channel *const *self);
+void lm_channel_cancel_wait(lmk_Task *task);
 void lm_channel_close(lm_Channel *const *self);
 typedef struct lm_Mutex lm_Mutex;
 lm_Mutex *lm_mutex_new(void);
@@ -354,7 +367,16 @@ lmk_String lm_os_machine(void);
 double lm_uptime(void);
 lmk_Array lm_load_average(void);
 uint64_t lm_available_memory(void);
+/* Serialize synchronous accesses to the process environment. Never
+ * suspend a Landmark task while holding this lock. */
+void lm_environment_lock(void);
+void lm_environment_unlock(void);
 int64_t lm_parallelism(void);
+/* Reserve one CPU when possible. Bound before subtraction so even an
+ * unavailable CPU count or a very large host has a defined result. */
+static inline int lm_default_pool_size(int64_t cpus) {
+  return cpus <= 5 ? 4 : cpus >= 65 ? 64 : (int)cpus - 1;
+}
 lmk_Array lm_cpus(void);
 lmk_Array lm_interfaces(void);
 lmk_String lm_interface_name(int64_t index);
@@ -433,6 +455,23 @@ int64_t lm_pipe_pass(lm_IO *const *self, lm_IO *other, lmk_String data);
 lmk_Array lm_ipc_pair(void);
 lmk_Array lm_pipe_one_way(void);
 int64_t lm_unix_ns(void);
+/* Only std:net/tls can construct these arena-owned provider handles.
+ * No OpenSSL types or headers are needed by generated translation units. */
+void *lm_tls_profile(bool server, int64_t version, lmk_String trust, lmk_String chain,
+                     lmk_String key, lmk_String protocols);
+void *lm_tls_session(void *profile, lmk_String name, bool numeric);
+bool lm_tls_handshake(void *session);
+void lm_tls_feed(void *session, lmk_String input);
+lmk_String lm_tls_drain(void *session);
+lmk_String lm_tls_read(void *session, int64_t capacity);
+bool lm_tls_eof(void *session);
+int64_t lm_tls_write(void *session, lmk_String data, int64_t offset);
+void lm_tls_shutdown(void *session);
+lmk_String lm_tls_version(void *session);
+lmk_String lm_tls_cipher(void *session);
+lmk_String lm_tls_protocol(void *session);
+void lm_tls_close(void *session);
+
 /* Unsafe native-module boundary. Symbol addresses are valid only while open. */
 typedef struct lm_Library lm_Library;
 lm_Library *lm_library_open(lmk_String path);

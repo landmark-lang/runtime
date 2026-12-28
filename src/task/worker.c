@@ -26,8 +26,7 @@ typedef struct {
 static _Thread_local Worker *running;
 
 bool lm_worker_cancelled(void) {
-  return running &&
-         atomic_load_explicit(&running->cancelled, memory_order_relaxed);
+  return running && atomic_load_explicit(&running->cancelled, memory_order_relaxed);
 }
 
 /* A worker has no scheduler stack or application panic handler. Only the
@@ -128,20 +127,34 @@ void lm_atomic_store(lm_Atomic *const *self, int64_t value) {
 int64_t lm_atomic_add(lm_Atomic *const *self, int64_t delta) {
   return atomic_fetch_add(&checked(self)->value, delta);
 }
-bool lm_atomic_compare(lm_Atomic *const *self, int64_t expected,
-                       int64_t value) {
-  return atomic_compare_exchange_strong(&checked(self)->value, &expected,
-                                        value);
+bool lm_atomic_compare(lm_Atomic *const *self, int64_t expected, int64_t value) {
+  return atomic_compare_exchange_strong(&checked(self)->value, &expected, value);
 }
 
-/* A bounded channel uses a mutex only around the ring update. Neither
- * participants nor the event loop sleep while waiting for space or data. */
+/* A bounded multi-producer, multi-consumer ring. Uncontended transfers
+ * need only a mutex and a slot. Allocate a wake handle only when a
+ * resumable Landmark task would otherwise have to poll for progress. */
+typedef struct lm_ChannelWait Wait;
+typedef struct {
+  Wait *first, *last;
+} Queue;
 struct lm_Channel {
   uv_mutex_t mutex;
   size_t head, count, capacity;
   bool closed;
+  Queue readers, writers;
   int64_t values[];
 };
+struct lm_ChannelWait {
+  uv_async_t wake;
+  lm_Channel *channel;
+  lmk_Task *task;
+  Queue *queue;
+  Wait *previous, *next;
+  int64_t value;
+  bool accepted;
+};
+
 static void release_channel(void *ptr) {
   lm_Channel *channel = ptr;
   uv_mutex_destroy(&channel->mutex);
@@ -150,7 +163,8 @@ lm_Channel *lm_channel_new(int64_t capacity) {
   if (capacity < 1 ||
       (uint64_t)capacity > (SIZE_MAX - sizeof(lm_Channel)) / sizeof(int64_t))
     lm_fail("Invalid channel capacity");
-  lm_Channel *channel = lm_new_block(sizeof(*channel) + sizeof(int64_t) * (size_t)capacity);
+  lm_Channel *channel =
+      lm_new_block(sizeof(*channel) + sizeof(int64_t) * (size_t)capacity);
   if (uv_mutex_init(&channel->mutex))
     lm_fail("Cannot initialize channel");
   channel->capacity = (size_t)capacity;
@@ -163,33 +177,155 @@ static lm_Channel *acquire(lm_Channel *const *self) {
   uv_mutex_lock(&(*self)->mutex);
   return *self;
 }
-bool lm_channel_send(lm_Channel *const *self, int64_t value) {
+
+/* Exactly one of transfer, close or cancellation removes a waiter. The
+ * mutex orders payload publication and prevents send racing uv_close. */
+static void notify(Wait *wait, bool accepted) {
+  Queue *q = wait->queue;
+  if (wait->previous)
+    wait->previous->next = wait->next;
+  else
+    q->first = wait->next;
+  if (wait->next)
+    wait->next->previous = wait->previous;
+  else
+    q->last = wait->previous;
+  wait->queue = NULL;
+  wait->accepted = accepted;
+  uv_async_send(&wait->wake);
+}
+
+static void resume_channel(uv_handle_t *handle) {
+  Wait *wait = handle->data;
+  lmk_runtime_enqueue(wait->task->runtime, wait->task);
+}
+static void wake_channel(uv_async_t *wake) {
+  Wait *wait = wake->data;
+  uv_mutex_lock(&wait->channel->mutex);
+  wait->task->waitingChannel = NULL;
+  uv_mutex_unlock(&wait->channel->mutex);
+  uv_close((uv_handle_t *)wake, resume_channel);
+}
+void lm_channel_cancel_wait(lmk_Task *task) {
+  Wait *wait = task->waitingChannel;
+  uv_mutex_lock(&wait->channel->mutex);
+  if (wait->queue)
+    notify(wait, false);
+  uv_mutex_unlock(&wait->channel->mutex);
+}
+
+/* Called with the ring locked. Link the waiter before releasing the lock
+ * so an opposite operation can never miss a newly parked participant. */
+static bool park_channel(lm_Channel *ch, Queue *q, int64_t *value) {
+  lmk_Task *task = lmk_task_current();
+  if (lm_task_should_cancel()) {
+    uv_mutex_unlock(&ch->mutex);
+    return false;
+  }
+  Wait *wait = calloc(1, sizeof(*wait));
+  if (!wait)
+    abort();
+  int status = uv_async_init(task->runtime->loop, &wait->wake, wake_channel);
+  if (status) {
+    uv_mutex_unlock(&ch->mutex);
+    free(wait);
+    lm_uv_error(status);
+    return false;
+  }
+  wait->wake.data = wait;
+  wait->task = task;
+  wait->channel = ch;
+  wait->queue = q;
+  if (q == &ch->writers)
+    wait->value = *value;
+  wait->previous = q->last;
+  if (q->last)
+    q->last->next = wait;
+  else
+    q->first = wait;
+  q->last = wait;
+  task->waitingChannel = wait;
+  uv_mutex_unlock(&ch->mutex);
+  lmk_task_park();
+  bool accepted = wait->accepted;
+  if (accepted)
+    *value = wait->value;
+  free(wait);
+  return accepted;
+}
+
+static bool send_value(lm_Channel *const *self, int64_t value, bool wait) {
   lm_Channel *ch = acquire(self);
   bool ok = !ch->closed && ch->count < ch->capacity;
   if (ok) {
-    ch->values[(ch->head + ch->count) % ch->capacity] = value;
-    ch->count++;
+    if (ch->readers.first) {
+      ch->readers.first->value = value;
+      notify(ch->readers.first, true);
+    } else {
+      ch->values[(ch->head + ch->count) % ch->capacity] = value;
+      ch->count++;
+    }
+  } else if (wait && !ch->closed) {
+    return park_channel(ch, &ch->writers, &value);
   }
   uv_mutex_unlock(&ch->mutex);
   return ok;
 }
-bool lm_channel_receive(lm_Channel *const *self, int64_t *out) {
+
+static bool receive_value(lm_Channel *const *self, int64_t *out, bool wait) {
   lm_Channel *ch = acquire(self);
   bool ok = ch->count != 0;
   if (ok) {
     *out = ch->values[ch->head];
     ch->head = (ch->head + 1) % ch->capacity;
     ch->count--;
+    /* Fill the freed slot before admitting any newer writer. */
+    if (ch->writers.first) {
+      ch->values[(ch->head + ch->count) % ch->capacity] = ch->writers.first->value;
+      ch->count++;
+      notify(ch->writers.first, true);
+    }
+  } else if (wait && !ch->closed) {
+    return park_channel(ch, &ch->readers, out);
   }
   uv_mutex_unlock(&ch->mutex);
   return ok;
+}
+
+bool lm_channel_send(lm_Channel *const *self, int64_t value) {
+  return send_value(self, value, false);
+}
+bool lm_channel_receive(lm_Channel *const *self, int64_t *out) {
+  return receive_value(self, out, false);
+}
+bool lm_channel_wait_send(lm_Channel *const *self, int64_t value) {
+  return send_value(self, value, true);
+}
+bool lm_channel_wait_receive(lm_Channel *const *self, int64_t *out) {
+  return receive_value(self, out, true);
 }
 int64_t lm_channel_receive_or(lm_Channel *const *self, int64_t fallback) {
   int64_t value;
   return lm_channel_receive(self, &value) ? value : fallback;
 }
+int64_t lm_channel_size(lm_Channel *const *self) {
+  lm_Channel *ch = acquire(self);
+  int64_t count = (int64_t)ch->count;
+  uv_mutex_unlock(&ch->mutex);
+  return count;
+}
+bool lm_channel_closed(lm_Channel *const *self) {
+  lm_Channel *ch = acquire(self);
+  bool closed = ch->closed;
+  uv_mutex_unlock(&ch->mutex);
+  return closed;
+}
 void lm_channel_close(lm_Channel *const *self) {
   lm_Channel *ch = acquire(self);
   ch->closed = true;
+  while (ch->readers.first)
+    notify(ch->readers.first, false);
+  while (ch->writers.first)
+    notify(ch->writers.first, false);
   uv_mutex_unlock(&ch->mutex);
 }

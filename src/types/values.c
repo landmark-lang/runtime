@@ -330,9 +330,20 @@ int64_t lm_unix_ms(void) {
   return result;
 }
 
-// Environment functions run on the owner loop. The compiler excludes
-// these native calls from isolated workers. Validate the full byte range
-// before handing a NUL-terminated name or value to libuv.
+/* All event loops share the process environment. Guard enumeration and
+ * subprocess inheritance against concurrent Landmark setters as well. */
+static uv_once_t environmentOnce = UV_ONCE_INIT;
+static uv_mutex_t environmentLock;
+static void initialize_environment_lock(void) {
+  if (uv_mutex_init(&environmentLock)) abort();
+}
+void lm_environment_lock(void) {
+  uv_once(&environmentOnce, initialize_environment_lock);
+  uv_mutex_lock(&environmentLock);
+}
+void lm_environment_unlock(void) { uv_mutex_unlock(&environmentLock); }
+
+/* Validate the entire byte range before passing a C string to libuv. */
 static const char *environment_text(lmk_String text, bool name) {
   if ((name && (!text.length || memchr(text.data, '=', text.length))) ||
       (text.length && memchr(text.data, 0, text.length))) {
@@ -350,7 +361,9 @@ bool lm_environment_set(lmk_String name, lmk_String value) {
   if (!key) return false;
   const char *data = environment_text(value, false);
   if (!data) return false;
+  lm_environment_lock();
   int status = uv_os_setenv(key, data);
+  lm_environment_unlock();
   if (status) lm_uv_error(status);
   return status == 0;
 }
@@ -358,7 +371,9 @@ bool lm_environment_set(lmk_String name, lmk_String value) {
 bool lm_environment_unset(lmk_String name) {
   const char *key = environment_text(name, true);
   if (!key) return false;
+  lm_environment_lock();
   int status = uv_os_unsetenv(key);
+  lm_environment_unlock();
   if (!status || status == UV_ENOENT) return true;
   lm_uv_error(status);
   return false;
@@ -369,12 +384,16 @@ lmk_String lm_environment_lookup(lmk_String name) {
   if (!key) return (lmk_String){0};
   char small[256];
   size_t size = sizeof small;
+  lm_environment_lock();
   int status = uv_os_getenv(key, small, &size);
+  lm_environment_unlock();
   if (!status) return lm_text(small, size);
   if (status == UV_ENOBUFS && size) {
     // On ENOBUFS the returned size includes space for the terminator.
     lmk_String result = buffer(size - 1);
+    lm_environment_lock();
     status = uv_os_getenv(key, (char *)result.data, &size);
+    lm_environment_unlock();
     if (!status) {
       result.length = size;
       return result;

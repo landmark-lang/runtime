@@ -441,6 +441,8 @@ inline static size_t lmk_chunk_allocation_span(size_t payloadSize) {
 typedef struct __lmk_Lifetime {
     /* Automatic Landmark lifetimes share a release group only when
      * dependencies would otherwise form a cycle. */
+    /* Foreign loops must never traverse a mutating allocation ledger. */
+    uv_thread_t ledgerOwner;
     struct lm_Region *region;
     struct __lmk_Lifetime *regionNext;
     struct lm_Frame *declarationFrame; /* set only while a named owner is in scope */
@@ -755,6 +757,7 @@ typedef struct LMK_CACHE_ALIGNED __lmk_Task {
     struct __lmk_Task* prevWaiter;
     struct lm_Task* waitingHandle;
     struct lm_Mutex* waitingMutex;
+    struct lm_ChannelWait* waitingChannel;
     struct lm_Task* landmarkHandle;
     void* waitResource;
     uint8_t cancellationRequested;
@@ -824,6 +827,11 @@ typedef struct LMK_CACHE_ALIGNED __lmk_Runtime {
     lmk_RuntimeSchedulerState schedulerState;
     struct lm_IO *ioObjects;
     bool inputBusy;
+    /* Dedicated loops never steal work. Keep their live producers linked
+     * so a parent cancellation can interrupt pending I/O on this loop. */
+    bool isolated;
+    bool initializingGlobals;
+    struct lm_Task *producers;
 } lmk_Runtime;
 
 typedef struct __lmk_IoBuffer {
@@ -976,7 +984,8 @@ extern lmk_TypeTable* $typeTable;
  * The lifetime of the running program. Basically, where global memory goes. As long as the program is running, this lifetime would not and
  * should not ever be deallocated. This would result in undefined behaviour.
  */
-extern lmk_Lifetime* __static;
+/* Each independent Landmark loop owns its static arena. */
+extern _Thread_local lmk_Lifetime* __static;
 
 /**
  * The total number of objects that have been allocated since the start of this program. This is particularly useful because sometimes it is a useful debugging metric and
@@ -1198,7 +1207,7 @@ lmk_Thread* lmk_thread_initKind(lmk_ThreadKind kind);
 lmk_Thread* lmk_thread_initNamed(const char* name);
 lmk_Thread* lmk_thread_initKindNamed(lmk_ThreadKind kind, const char* name);
 int lmk_thread_start(lmk_Thread* thread, lmk_ThreadEntryPoint entry);
-void lmk_thread_setup(lmk_Thread* thread);
+int lmk_thread_setup(lmk_Thread* thread);
 void lmk_thread_join(lmk_Thread* thread);
 lmk_Thread* lmk_thread_getCallingThread(void);
 lmk_Environment* lmk_env_init(lmk_Lifetime* lifetime, lmk_Thread* thread);
@@ -1206,7 +1215,7 @@ size_t lmk_thread_count(void);
 lmk_Thread* lmk_thread_at(size_t index);
 
 // Runtime scheduler and task APIs.
-void lmk_runtime_init(lmk_Runtime* runtime, uv_loop_t* loop, size_t budget);
+int lmk_runtime_init(lmk_Runtime* runtime, uv_loop_t* loop, size_t budget);
 void lmk_runtime_shutdown(lmk_Runtime* runtime);
 void lmk_runtime_enqueue(lmk_Runtime* runtime, lmk_Task* task);
 lmk_Task* lmk_task_spawn(lmk_Runtime* runtime, lmk_TaskCallback callback, void* data, lmk_Lifetime* localLifetime, lmk_Lifetime* objectLifetime);

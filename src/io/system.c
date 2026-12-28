@@ -81,7 +81,9 @@ static lmk_String name_of(int (*read_name)(char *, size_t *)) {
     for (;;) {
         char *buffer = capacity == sizeof small ? small : lm_new_block(capacity);
         size_t n = capacity;
+        lm_environment_lock();
         int status = read_name(buffer, &n);
+        lm_environment_unlock();
         if (!status && n < capacity - 1)
             return lm_text(buffer, n);
         if (status && status != UV_ENOBUFS) {
@@ -112,7 +114,9 @@ void lm_chdir(lmk_String name) {
 lmk_Array lm_environment_entries(void) {
     uv_env_item_t *list;
     int count;
+    lm_environment_lock();
     int status = uv_os_environ(&list, &count);
+    lm_environment_unlock();
     if (status) {
         lm_uv_error(status);
         return (lmk_Array){0};

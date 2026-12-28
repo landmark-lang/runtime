@@ -7,6 +7,7 @@
 typedef struct __lmk_ThreadStartData {
     lmk_Thread* thread;
     lmk_ThreadEntryPoint entry;
+    lmk_Lifetime *staticLifetime;
 } lmk_ThreadStartData;
 
 static lmk_Thread** $threads = null;
@@ -99,10 +100,12 @@ static void __lmk_thread_bootstrap(void* data) {
     lmk_ThreadStartData* startData = (lmk_ThreadStartData*)data;
     lmk_Thread* thread = startData->thread;
     lmk_ThreadEntryPoint entry = startData->entry;
+    /* Preserve the legacy C entry point's shared static lifetime. */
+    __static = startData->staticLifetime;
     lmk_libc_free(startData);
 
     thread->threadID = uv_thread_self();
-    lmk_thread_setup(thread);
+    if (lmk_thread_setup(thread)) return;
     __lmk_thread_appendToList(thread);
 
     if (is_not_undefined(entry)) {
@@ -153,11 +156,12 @@ lmk_Thread* lmk_thread_initNamed(const char* name) {
     return lmk_thread_initKindNamed(lmk_ThreadStandard, name);
 }
 
-void lmk_thread_setup(lmk_Thread* thread) {
+int lmk_thread_setup(lmk_Thread* thread) {
     uv_loop_t* isolate = thread->eventLoop;
 
     if (!thread->primary) {
-        uv_loop_init(isolate);
+        int status = uv_loop_init(isolate);
+        if (status) return status;
     }
 
     thread->stdIn = null;
@@ -165,13 +169,18 @@ void lmk_thread_setup(lmk_Thread* thread) {
     thread->stdErr = null;
     thread->uncaught_error = null;
 
-    lmk_runtime_init(thread->runtime, isolate, 256);
+    int status = lmk_runtime_init(thread->runtime, isolate, 256);
+    if (status) {
+        if (!thread->primary) uv_loop_close(isolate);
+        return status;
+    }
     thread->runtime->owner = thread;
     atomic_store_explicit(&thread->active, true, memory_order_release);
 
     if (thread->primary) {
         __lmk_thread_appendToList(thread);
     }
+    return 0;
 }
 
 lmk_Environment* lmk_env_init(lmk_Lifetime* lifetime, lmk_Thread* thread) {
@@ -188,7 +197,10 @@ int lmk_thread_start(lmk_Thread* thread, lmk_ThreadEntryPoint entry) {
 
     data->thread = thread;
     data->entry = entry;
-    return uv_thread_create(&thread->threadID, __lmk_thread_bootstrap, data);
+    data->staticLifetime = __static;
+    int status = uv_thread_create(&thread->threadID, __lmk_thread_bootstrap, data);
+    if (status) lmk_libc_free(data);
+    return status;
 }
 
 void lmk_thread_join(lmk_Thread* thread) {
@@ -196,6 +208,9 @@ void lmk_thread_join(lmk_Thread* thread) {
 }
 
 lmk_Thread* lmk_thread_getCallingThread(void) {
+    /* Isolated scheduler owners are deliberately absent from the stealing registry. */
+    lmk_Task *task = lmk_task_current();
+    if (task && task->runtime) return task->runtime->owner;
     __lmk_thread_ensure_registry();
     uv_mutex_lock(&$threadListLock);
     ssize_t index = __lmk_thread_findById_unlocked(uv_thread_self());

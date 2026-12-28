@@ -64,6 +64,13 @@ static void check_native_timer(lmk_Thread *thread) {
 }
 
 void lmk_main(lmk_Environment *env) {
+    assert(lm_default_pool_size(0) == 4);
+    assert(lm_default_pool_size(1) == 4);
+    assert(lm_default_pool_size(5) == 4);
+    assert(lm_default_pool_size(6) == 5);
+    assert(lm_default_pool_size(64) == 63);
+    assert(lm_default_pool_size(65) == 64);
+    assert(lm_default_pool_size(INT64_MAX) == 64);
     check_native_timer(env->thread);
     check_poll();
     check_turns();

@@ -47,7 +47,7 @@ static Region *region(lmk_Lifetime *l) {
 }
 
 lmk_Lifetime *lm_region_new(void) {
-  lmk_Lifetime *l = lmk_lifetime_new($mainThread);
+  lmk_Lifetime *l = lmk_lifetime_new(__static->thread);
   region(l);
   active++;
   created++;
@@ -260,7 +260,10 @@ void lm_region_start(void) { region(__static); }
 void lm_region_shutdown(void) {
   if (__static->region)
     finish(__static->region);
-  if (getenv("LMK_ARENA_STATS"))
+  lm_environment_lock();
+  bool report = getenv("LMK_ARENA_STATS") != NULL;
+  lm_environment_unlock();
+  if (report)
     fprintf(stderr,
             "Landmark arenas created=%zu active=%zu reserved=%zu peak=%zu\n",
             created, active, reserved, peak);

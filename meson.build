@@ -60,6 +60,7 @@ sources = [
     'src/task/coordination.c',
     'src/task/process.c',
     'src/task/worker.c',
+    'src/task/dedicated.c',
     'src/task/failure.c',
 
     # For types and type management
@@ -85,6 +86,11 @@ else
         sources += ['src/types/digest.c']
         providers += [crypto]
     endif
+endif
+tls = dependency('openssl', version : '>=3.0', required : false)
+if tls.found()
+    sources += ['src/io/tls.c']
+    providers += [tls]
 endif
 xml = dependency('libxml-2.0', required : false)
 if xml.found()
