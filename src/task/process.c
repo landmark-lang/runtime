@@ -396,3 +396,14 @@ void lm_child_close(lm_Child *const *self) {
   if (!lm_task_cancel(&child->wait))
     stop_child(child);
 }
+
+/* Do not signal a recycled PID after exit. The handle owns the direct child
+ * through the exit callback, independently of how its streams are used. */
+int64_t lm_child_pid(lm_Child *const *self) {
+  return uv_process_get_pid(&checked_child(self)->process);
+}
+void lm_child_signal(lm_Child *const *self, int64_t number) {
+  lm_Child *child = checked_child(self);
+  if (number < 0 || number > INT_MAX) lm_uv_error(UV_EINVAL);
+  else lm_uv_error(child->running ? uv_process_kill(&child->process, (int)number) : UV_ESRCH);
+}

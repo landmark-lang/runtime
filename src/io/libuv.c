@@ -1,4 +1,14 @@
 #include <lmk/const.h>
+#include <sys/un.h>
+/* The system provider may predate libuv 1.46. Reject long local socket
+ * paths explicitly when the no-truncation flag is unavailable. */
+#if !defined(__APPLE__) && defined(__GNUC__)
+#pragma weak uv_pipe_bind2
+#pragma weak uv_pipe_connect2
+#define PIPE_API(fn) ((fn) != NULL)
+#else
+#define PIPE_API(fn) true
+#endif
 #include <string.h>
 
 static char* __lmk_uv_copy_text(lmk_Lifetime* lifetime, const char* text) {
@@ -302,6 +312,23 @@ static void __lmk_uv_on_udp_recv(uv_udp_t* handle, ssize_t nread, const uv_buf_t
     __lmk_uv_request_finish(request, nread < 0 ? (int)nread : 0, nread > 0 ? nread : 0);
 }
 
+/* Extended filesystem operations copy results on their parked producer
+ * before cleaning this request. Reuse the normal scheduler/cancellation path. */
+void lmk_uv_fs_ready(uv_fs_t *req) {
+    __lmk_uv_request_finish(req->data, req->result < 0 ? (int)req->result : 0, req->result);
+}
+
+lmk_UvRequest *lmk_uv_fs_begin(lmk_TaskScope scope) {
+    lmk_UvRequest *request = __lmk_uv_request_new(scope.lifetime, scope.thread->runtime,
+        NULL, scope.context, lmk_UvRequestFs);
+    request->req.fs.data = request;
+    return request;
+}
+
+void lmk_uv_fs_submitted(lmk_UvRequest *request, int status) {
+    if (status < 0) __lmk_uv_request_finish(request, status, 0);
+}
+
 static void __lmk_uv_on_fs(uv_fs_t* req) {
     lmk_UvRequest* request = (lmk_UvRequest*)req->data;
     if (req->fs_type == UV_FS_STAT || req->fs_type == UV_FS_LSTAT || req->fs_type == UV_FS_FSTAT) {
@@ -336,6 +363,53 @@ static void __lmk_uv_on_fs(uv_fs_t* req) {
     }
     uv_fs_req_cleanup(req);
     __lmk_uv_request_finish(request, result < 0 ? (int)result : 0, result < 0 ? 0 : result);
+}
+
+/* A reusable timer is referenced only while a Landmark producer waits.
+ * An idle subscriber never strands shutdown. Slow readers observe the
+ * latest sequence number without allocating a request per elapsed tick. */
+static void on_tick(uv_timer_t *handle) {
+    lmk_UvTimer *timer = handle->data;
+    if (timer->ticks < INT64_MAX) ++timer->ticks;
+    if (timer->base.pendingEvent) {
+        uv_unref(timer->base.handle);
+        timer->delivered = timer->ticks;
+        __lmk_uv_request_finish(timer->base.pendingEvent, 0, timer->ticks);
+    }
+}
+
+int lmk_uv_timer_start(lmk_UvTimer *timer, uint64_t delay, uint64_t repeat) {
+    if (!timer || !atomic_load(&timer->base.open) || atomic_load(&timer->base.closing))
+        return UV_EBADF;
+    /* A sleep owns its auto-closing handle until the callback completes. */
+    if (timer->base.pendingEvent && timer->base.pendingEvent->kind == lmk_UvRequestTimer)
+        return UV_EBUSY;
+    lmk_uv_timer_stop(timer);
+    timer->ticks = timer->delivered = 0;
+    uv_update_time(timer->base.runtime->loop);
+    int status = uv_timer_start(&timer->handle, on_tick, delay, repeat);
+    uv_unref(timer->base.handle);
+    return status;
+}
+
+lmk_UvRequest *lmk_uv_timer_next(lmk_TaskScope scope, lmk_UvTimer *timer) {
+    lmk_UvRequest *req = __lmk_uv_request_new(scope.lifetime, scope.thread->runtime,
+        scope.task, scope.context, lmk_UvRequestTick);
+    if (!timer || !atomic_load(&timer->base.open) || atomic_load(&timer->base.closing)) {
+        __lmk_uv_request_finish(req, UV_EBADF, 0);
+    } else if (timer->base.pendingEvent) {
+        __lmk_uv_request_finish(req, UV_EBUSY, 0);
+    } else if (timer->delivered != timer->ticks) {
+        timer->delivered = timer->ticks;
+        __lmk_uv_request_finish(req, 0, timer->ticks);
+    } else if (!uv_is_active(timer->base.handle)) {
+        __lmk_uv_request_finish(req, UV_EOF, 0);
+    } else {
+        req->handleOwner = &timer->base;
+        timer->base.pendingEvent = req;
+        uv_ref(timer->base.handle);
+    }
+    return req;
 }
 
 static void __lmk_uv_on_timer(uv_timer_t* handle) {
@@ -592,6 +666,9 @@ lmk_UvPipe* lmk_uv_pipe_new(lmk_Lifetime* lifetime, lmk_Thread* thread, lmk_Cont
 }
 
 int lmk_uv_pipe_bind(lmk_UvPipe* pipe, const char* name) {
+    if (PIPE_API(uv_pipe_bind2))
+        return uv_pipe_bind2(&pipe->handle, name, strlen(name), UV_PIPE_NO_TRUNCATE);
+    if (strlen(name) >= sizeof(((struct sockaddr_un *)0)->sun_path)) return UV_ENAMETOOLONG;
     return uv_pipe_bind(&pipe->handle, name);
 }
 
@@ -603,7 +680,13 @@ lmk_UvRequest* lmk_uv_pipe_connect(lmk_Lifetime* lifetime, lmk_Runtime* runtime,
     lmk_UvRequest* request = __lmk_uv_request_new(lifetime, runtime, task, parentContext, lmk_UvRequestConnect);
     request->handleOwner = &pipe->base;
     request->req.connect.data = request;
-    uv_pipe_connect(&request->req.connect, &pipe->handle, name, __lmk_uv_on_connect);
+    if (PIPE_API(uv_pipe_connect2)) {
+        int rc = uv_pipe_connect2(&request->req.connect, &pipe->handle, name, strlen(name),
+                                  UV_PIPE_NO_TRUNCATE, __lmk_uv_on_connect);
+        if (rc < 0) __lmk_uv_request_finish(request, rc, 0);
+    } else if (strlen(name) >= sizeof(((struct sockaddr_un *)0)->sun_path)) {
+        __lmk_uv_request_finish(request, UV_ENAMETOOLONG, 0);
+    } else uv_pipe_connect(&request->req.connect, &pipe->handle, name, __lmk_uv_on_connect);
     return request;
 }
 
@@ -725,6 +808,20 @@ void lmk_tty_stream_release(lmk_LandmarkTTYStream* stream) {
         stream->handle.data = stream;
         uv_close((uv_handle_t*)&stream->handle, __lmk_uv_on_tty_closed);
     }
+}
+
+/* A queued descriptor transfer follows the same cancellation and buffer
+ * lifetime rules as a write. Only the completion callback releases the task. */
+lmk_UvRequest *lmk_uv_stream_pass(lmk_TaskScope scope, uv_stream_t *stream,
+                                  lmk_IoBuffer *buffer, uv_stream_t *transfer) {
+    lmk_UvRequest *request = __lmk_uv_request_new(scope.lifetime, scope.thread->runtime,
+        scope.task, scope.context, lmk_UvRequestWrite);
+    request->buffer = buffer;
+    __lmk_uv_buffer_prepare_write(buffer);
+    request->req.write.data = request;
+    int status = uv_write2(&request->req.write, stream, &buffer->uv, 1, transfer, __lmk_uv_on_write);
+    if (status < 0) __lmk_uv_request_finish(request, status, 0);
+    return request;
 }
 
 lmk_UvRequest* lmk_uv_stream_write(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, uv_stream_t* stream, lmk_IoBuffer* buffer) {
@@ -886,10 +983,26 @@ lmk_UvTimer* lmk_uv_timer_new(lmk_Lifetime* lifetime, lmk_Thread* thread, lmk_Co
 }
 
 lmk_UvRequest* lmk_uv_timer_wait(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, lmk_UvTimer* timer, uint64_t timeout, uint64_t repeat) {
+    /* Never overwrite a parked waiter or rearm a closing sleep handle. */
+    int status = !timer || !atomic_load(&timer->base.open) || atomic_load(&timer->base.closing)
+        ? UV_EBADF : timer->base.pendingEvent ? UV_EBUSY : 0;
+    if (!status && repeat) status = lmk_uv_timer_start(timer, timeout, repeat);
+    if (status) {
+        lmk_UvRequest *failed = __lmk_uv_request_new(lifetime, runtime, task, parentContext,
+            repeat ? lmk_UvRequestTick : lmk_UvRequestTimer);
+        __lmk_uv_request_finish(failed, status, 0);
+        return failed;
+    }
+    if (repeat) {
+        return lmk_uv_timer_next(lmk_task_scope(lifetime, timer->base.thread, parentContext, task), timer);
+    }
     lmk_UvRequest* request = __lmk_uv_request_new(lifetime, runtime, task, parentContext, lmk_UvRequestTimer);
     request->handleOwner = &timer->base;
     timer->base.pendingEvent = request;
-    int status = uv_timer_start(&timer->handle, __lmk_uv_on_timer, timeout, repeat);
+    /* Account for time spent running the submitting task before arming. */
+    uv_update_time(timer->base.runtime->loop);
+    uv_ref(timer->base.handle);
+    status = uv_timer_start(&timer->handle, __lmk_uv_on_timer, timeout, 0);
     if (status < 0) {
         __lmk_uv_request_finish(request, status, 0);
         lmk_uv_handle_close(&timer->base);
@@ -901,6 +1014,10 @@ int lmk_uv_timer_stop(lmk_UvTimer* timer) {
     if (is_undefined(timer)) {
         return UV_EINVAL;
     }
+    if (!atomic_load(&timer->base.open) || atomic_load(&timer->base.closing))
+        return UV_EBADF;
+    ++timer->generation;
+    timer->delivered = timer->ticks;
     __lmk_uv_cancel_pending(timer->base.pendingEvent);
     return uv_timer_stop(&timer->handle);
 }
@@ -932,7 +1049,7 @@ lmk_UvRequest* lmk_uv_signal_wait(lmk_Lifetime* lifetime, lmk_Runtime* runtime, 
     lmk_UvRequest* request = __lmk_uv_request_new(lifetime, runtime, task, parentContext, lmk_UvRequestSignal);
     request->handleOwner = &signalHandle->base;
     signalHandle->base.pendingEvent = request;
-    int status = uv_signal_start(&signalHandle->handle, __lmk_uv_on_signal, signum);
+    int status = uv_signal_start_oneshot(&signalHandle->handle, __lmk_uv_on_signal, signum);
     if (status < 0) {
         __lmk_uv_request_finish(request, status, 0);
     }
@@ -1122,6 +1239,15 @@ lmk_UvRequest* lmk_uv_stdin_read(lmk_Lifetime* lifetime, lmk_Runtime* runtime,
     return request;
 }
 
+/* Reset uses libuv's own close operation. Never issue a second uv_close.
+ * A pending read needs ordinary cancellation before the reset. */
+int lmk_uv_tcp_reset(lmk_UvHandleBase *base) {
+    if (base->pendingRead) return UV_EBUSY;
+    int status = uv_tcp_close_reset((uv_tcp_t *)base->handle, __lmk_uv_on_handle_closed);
+    if (!status) atomic_store(&base->closing, true);
+    return status;
+}
+
 int lmk_uv_handle_close(lmk_UvHandleBase* handle) {
     if (is_undefined(handle) || is_undefined(handle->handle)) {
         return UV_EINVAL;
@@ -1153,7 +1279,7 @@ void lmk_uv_request_cancel(lmk_UvRequest* request) {
     uv_handle_t *handle = base ? base->handle : NULL;
     switch (request->kind) {
     case lmk_UvRequestFs:
-        if (request->req.fs.fs_type != UV_FS_CLOSE)
+        if (request->req.fs.fs_type != UV_FS_CLOSE && request->req.fs.fs_type != UV_FS_CLOSEDIR)
             (void)uv_cancel((uv_req_t *)&request->req.fs);
         return;
     case lmk_UvRequestGetAddrInfo:
@@ -1174,6 +1300,10 @@ void lmk_uv_request_cancel(lmk_UvRequest* request) {
         if (request->ttyStream) handle->data = request->ttyStream;
         break;
     case lmk_UvRequestUdpRecv: uv_udp_recv_stop((uv_udp_t *)handle); break;
+    case lmk_UvRequestTick:
+        // Cancelling a subscription leaves other and future ticks intact.
+        uv_unref(handle);
+        break;
     case lmk_UvRequestTimer: uv_timer_stop((uv_timer_t *)handle); break;
     case lmk_UvRequestSignal: uv_signal_stop((uv_signal_t *)handle); break;
     case lmk_UvRequestFsEvent: uv_fs_event_stop((uv_fs_event_t *)handle); break;

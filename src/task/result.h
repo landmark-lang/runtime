@@ -39,6 +39,8 @@ struct lm_Task {
   lmk_LandmarkError *error;
 };
 
+/* Borrow a live libuv handle for the duration of a synchronous operation. */
+uv_handle_t *lm_io_handle(lm_IO *const *self);
 /* Create an unconnected, tracked pipe and lend it to uv_spawn. */
 lm_IO *lm_process_pipe(uv_stream_t **stream);
 void lm_process_pipe_close(lm_IO *io);

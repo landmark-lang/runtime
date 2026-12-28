@@ -1,3 +1,9 @@
+#ifndef _DARWIN_C_SOURCE
+#define _DARWIN_C_SOURCE 1
+#endif
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE 1
+#endif
 /* Landmark I/O bridge. Each call captures values before enqueueing. Native
  * requests use a temporary lifetime, while handles and returned values live
  * as long as their Landmark aliases. Only the owning loop mutates them. */
@@ -7,6 +13,7 @@
 #include <lmk/landmark_fs.h>
 #include <lmk/landmark_dns.h>
 #include <lmk/landmark_console.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <string.h>
@@ -56,6 +63,7 @@ typedef enum {
     UDP_SEND,
     UDP_SEND_TO,
     UDP_RECEIVE,
+    PIPE_PASS,
     PIPE_LISTEN,
     PIPE_ACCEPT,
     PIPE_CONNECT,
@@ -73,6 +81,7 @@ typedef enum {
     FILE_SYNC,
     FILE_TRUNCATE,
     FILE_CLOSE,
+    FS_EXTENDED,
     FS_STAT,
     FS_LIST,
     FS_MKDIR,
@@ -82,6 +91,7 @@ typedef enum {
     FS_COPY,
     FS_WATCH,
     FS_POLL,
+    TIMER_NEXT,
     SIGNAL_WAIT,
     TERMINAL_OPEN,
     TERMINAL_MODE,
@@ -92,9 +102,12 @@ typedef enum {
 
 typedef struct {
     OperationKind kind;
+    uv_fs_type fsKind;
+    lm_IO *second;
     lm_IO *object;
     lmk_String address, host, path, destination, data;
-    bool enabled;
+    bool enabled, ipv6Only;
+    uint64_t generation;
     int64_t port, backlog, capacity, offset, length, interval, number;
 } Operation;
 
@@ -104,6 +117,8 @@ struct lm_IO {
     lmk_Runtime *owner;
     lm_IO *next, **link;
     lmk_UvHandleBase *base;
+    uv_dir_t *directory;
+    uv_statfs_t *space;
     uv_file fd;
     lm_Task *active;
     bool closed, eof, append;
@@ -152,6 +167,12 @@ static void dispose(void *raw){
     // Restore terminal settings before uv_close can invalidate the fd.
     forget(io);
     if(io->base)lmk_uv_handle_close(io->base);
+    else if (io->directory) {
+        uv_fs_t req;
+        uv_fs_closedir(NULL, &req, io->directory, NULL);
+        uv_fs_req_cleanup(&req);
+        io->directory = NULL;
+    }
     else if(io->fd>=0)close(io->fd);
 }
 
@@ -165,18 +186,22 @@ void lm_io_shutdown(lmk_Runtime *runtime) {
 
 /* Keep each pipe in an independent native arena through uv_close. The
  * Landmark object, outstanding reads and writes use the usual I/O ledger. */
-lm_IO *lm_process_pipe(uv_stream_t **stream) {
+static lm_IO *pipe_endpoint(uv_stream_t **stream, bool ipc) {
     lmk_Runtime *rt = lmk_task_current()->runtime;
     lm_IO *io = object(rt);
     lmk_Lifetime *resource = lmk_lifetime_new(rt->owner);
     lmk_Context ctx = {.staticLifetime = __static};
-    io->base = &lmk_uv_pipe_new(resource, rt->owner, ctx, 0)->base;
+    io->base = &lmk_uv_pipe_new(resource, rt->owner, ctx, ipc)->base;
     bool opened = atomic_load(&io->base->open);
     lmk_lifetime_retire(resource);
     if (!opened) return NULL;
     track(io);
     *stream = (uv_stream_t *)io->base->handle;
     return io;
+}
+
+lm_IO *lm_process_pipe(uv_stream_t **stream) {
+    return pipe_endpoint(stream, false);
 }
 
 /* Cancellation can originate in a libuv callback without a current task. */
@@ -188,6 +213,15 @@ static lm_IO *checked(lm_IO *const *self) {
     if (!self || !*self || !lmk_task_current() || (*self)->owner != lmk_task_current()->runtime)
         lm_fail("Invalid I/O object or event loop");
     return *self;
+}
+
+uv_handle_t *lm_io_handle(lm_IO *const *self) {
+    lm_IO *io = checked(self);
+    if (io->closed || !io->base || atomic_load(&io->base->closing)) {
+        lm_uv_error(UV_EBADF);
+        return NULL;
+    }
+    return io->base->handle;
 }
 
 void lm_io_close(lm_IO *const *self) {
@@ -205,6 +239,8 @@ int64_t lm_stat_size(lm_IO *const *self) { return checked(self)->stat.st_size; }
 int64_t lm_stat_modified(lm_IO *const *self) { return checked(self)->stat.st_mtim.tv_sec; }
 bool lm_stat_directory(lm_IO *const *self) { return S_ISDIR(checked(self)->stat.st_mode); }
 bool lm_stat_file(lm_IO *const *self) { return S_ISREG(checked(self)->stat.st_mode); }
+lmk_String lm_io_local_address(lm_IO *const *self) { return checked(self)->text; }
+lmk_String lm_file_path(lm_IO *const *self) { return checked(self)->text; }
 lmk_String lm_event_name(lm_IO *const *self) { return checked(self)->text; }
 bool lm_event_renamed(lm_IO *const *self) { return checked(self)->flags & UV_RENAME; }
 bool lm_event_changed(lm_IO *const *self) { return checked(self)->flags & UV_CHANGE; }
@@ -247,7 +283,7 @@ static int socket_names(lm_IO *io, bool peer) {
     int status = handle->type == UV_UDP
         ? uv_udp_getsockname((uv_udp_t *)handle, address, &size)
         : uv_tcp_getsockname((uv_tcp_t *)handle, address, &size);
-    if (!status) status = endpoint(address, &io->localPort, NULL);
+    if (!status) status = endpoint(address, &io->localPort, &io->text);
     if (status || !peer) return status;
     size = sizeof(storage);
     status = uv_tcp_getpeername((uv_tcp_t *)handle, address, &size);
@@ -295,11 +331,12 @@ static int open_socket(Operation *op, lmk_TaskScope scope, void *out) {
         }
     } else if (listener) {
         status = pipe ? lmk_uv_pipe_bind((lmk_UvPipe *)io->base, name)
-                      : lmk_uv_tcp_bind((lmk_UvTcp *)io->base, (struct sockaddr *)&address, 0);
+                      : lmk_uv_tcp_bind((lmk_UvTcp *)io->base, (struct sockaddr *)&address, op->ipv6Only ? UV_TCP_IPV6ONLY : 0);
         if (!status) status = lmk_uv_listen(io->base, (int)op->backlog);
         if (!status) uv_unref(io->base->handle);
     } else if (op->kind == UDP_BIND) {
-        status = lmk_uv_udp_bind((lmk_UvUdp *)io->base, (struct sockaddr *)&address, 0);
+        status = lmk_uv_udp_bind((lmk_UvUdp *)io->base, (struct sockaddr *)&address,
+            (op->enabled ? UV_UDP_REUSEADDR : 0) | (op->ipv6Only ? UV_UDP_IPV6ONLY : 0));
     } else {
         status = lm_wait_request(pipe
             ? lmk_uv_pipe_connect(scope.lifetime, rt, NULL, ctx, (lmk_UvPipe *)io->base, name)
@@ -313,6 +350,44 @@ static int open_socket(Operation *op, lmk_TaskScope scope, void *out) {
     track(io);
     *(lm_IO **)out = io;
     return 0;
+}
+
+/* uv_write2 can retain its send handle while the channel is backpressured.
+ * Duplicate the descriptor before yielding so closing an alias cannot turn a
+ * pending transfer into a dangling pointer or a transfer of a reused fd. */
+static int pass_handle(Operation *op, lmk_TaskScope scope, lmk_IoBuffer *buffer, void *out) {
+    lm_IO *other = op->second;
+    uv_pipe_t *pipe = (uv_pipe_t *)op->object->base->handle;
+    if (!pipe->ipc || !buffer->length || !other || other == op->object)
+        return UV_EINVAL;
+    if (other->closed || other->owner != scope.thread->runtime)
+        return UV_EBADF;
+    uv_handle_t *original = other->base->handle;
+    uv_os_fd_t fd;
+    int status = uv_fileno(original, &fd);
+    if (status) return status;
+    int copy = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+    if (copy < 0) return uv_translate_sys_error(errno);
+    bool tcp = original->type == UV_TCP;
+    lmk_UvHandleBase *transfer = tcp
+        ? &lmk_uv_tcp_new(scope.lifetime, scope.thread, scope.context)->base
+        : &lmk_uv_pipe_new(scope.lifetime, scope.thread, scope.context, 0)->base;
+    if (!atomic_load(&transfer->open)) {
+        close(copy);
+        return UV_EIO;
+    }
+    status = tcp ? uv_tcp_open((uv_tcp_t *)transfer->handle, copy)
+                 : uv_pipe_open((uv_pipe_t *)transfer->handle, copy);
+    if (status) {
+        close(copy);
+    } else {
+        lmk_UvRequest *request = lmk_uv_stream_pass(scope, (uv_stream_t *)pipe, buffer,
+                                                   (uv_stream_t *)transfer->handle);
+        status = lm_wait_request(request);
+        if (!status) *(int64_t *)out = request->result;
+    }
+    lmk_uv_handle_close(transfer);
+    return status;
 }
 
 static int network(Operation *op, lmk_TaskScope scope, lmk_IoBuffer *buffer, void *out) {
@@ -490,6 +565,7 @@ static int filesystem(Operation *op, lmk_TaskScope scope, void *out) {
         }
         lm_IO *file = object(rt);
         file->fd = (uv_file)req->result;
+        file->text = text(path);
         file->append = op->kind == FILE_APPEND;
         track(file);
         *(lm_IO **)out = file;
@@ -569,17 +645,228 @@ static int console_read(lmk_TaskScope scope, lmk_IoBuffer *buffer, void *out) {
     return status;
 }
 
+/* Validate before pinning a request. Directory batches borrow scratch storage
+ * only through cleanup. Every published name and stat record is copied. */
+static int submit_fs(Operation *op, lmk_TaskScope scope, void *out) {
+    lm_IO *io = op->object;
+    uv_fs_type kind = op->fsKind;
+    uv_loop_t *loop = scope.thread->eventLoop;
+    int64_t a = op->offset, b = op->length;
+    char *path = io ? NULL : cstring(scope, op->path);
+    char *dest = NULL;
+    if (!io && !path)
+        return UV_EINVAL;
+    if (kind == UV_FS_LINK || kind == UV_FS_SYMLINK) {
+        dest = cstring(scope, op->destination);
+        if (!dest)
+            return UV_EINVAL;
+    }
+    if (kind == UV_FS_ACCESS && (a < 0 || a > 7))
+        return UV_EINVAL;
+    if ((kind == UV_FS_CHMOD || kind == UV_FS_FCHMOD) && (a < 0 || a > 07777))
+        return UV_EINVAL;
+    if ((kind == UV_FS_CHOWN || kind == UV_FS_LCHOWN || kind == UV_FS_FCHOWN) &&
+        (a < -1 || b < -1 || a >= UINT32_MAX || b >= UINT32_MAX))
+        return UV_EINVAL;
+    if (kind == UV_FS_SENDFILE && (a < 0 || b < 0 || b > INT64_MAX - a || (uint64_t)b > SIZE_MAX))
+        return UV_EINVAL;
+    if (kind == UV_FS_READDIR) {
+        if (op->capacity <= 0 || op->capacity > 4096)
+            return UV_EINVAL;
+        io->directory->nentries = (size_t)op->capacity;
+        io->directory->dirents = lmk_chunk_alloc(scope.lifetime, op->capacity * sizeof(uv_dirent_t), 0);
+    }
+
+    lmk_UvRequest *request = lmk_uv_fs_begin(scope);
+    uv_fs_t *req = &request->req.fs;
+    uv_fs_cb done = lmk_uv_fs_ready;
+    int rc;
+    switch (kind) {
+    case UV_FS_LSTAT:
+        rc = uv_fs_lstat(loop, req, path, done);
+        break;
+    case UV_FS_FSTAT:
+        rc = uv_fs_fstat(loop, req, io->fd, done);
+        break;
+    case UV_FS_STATFS:
+        rc = uv_fs_statfs(loop, req, path, done);
+        break;
+    case UV_FS_ACCESS:
+        rc = uv_fs_access(loop, req, path, (int)a, done);
+        break;
+    case UV_FS_CHMOD:
+        rc = uv_fs_chmod(loop, req, path, (int)a, done);
+        break;
+    case UV_FS_FCHMOD:
+        rc = uv_fs_fchmod(loop, req, io->fd, (int)a, done);
+        break;
+    case UV_FS_FDATASYNC:
+        rc = uv_fs_fdatasync(loop, req, io->fd, done);
+        break;
+    case UV_FS_CHOWN:
+        rc = uv_fs_chown(loop, req, path, a, b, done);
+        break;
+    case UV_FS_FCHOWN:
+        rc = uv_fs_fchown(loop, req, io->fd, a, b, done);
+        break;
+    case UV_FS_LCHOWN:
+        rc = uv_fs_lchown(loop, req, path, a, b, done);
+        break;
+    case UV_FS_UTIME:
+        rc = uv_fs_utime(loop, req, path, a / 1000.0, b / 1000.0, done);
+        break;
+    case UV_FS_LUTIME:
+        rc = uv_fs_lutime(loop, req, path, a / 1000.0, b / 1000.0, done);
+        break;
+    case UV_FS_FUTIME:
+        rc = uv_fs_futime(loop, req, io->fd, a / 1000.0, b / 1000.0, done);
+        break;
+    case UV_FS_LINK:
+        rc = uv_fs_link(loop, req, path, dest, done);
+        break;
+    case UV_FS_SYMLINK:
+        rc = uv_fs_symlink(loop, req, path, dest, 0, done);
+        break;
+    case UV_FS_REALPATH:
+        rc = uv_fs_realpath(loop, req, path, done);
+        break;
+    case UV_FS_READLINK:
+        rc = uv_fs_readlink(loop, req, path, done);
+        break;
+    case UV_FS_MKDTEMP:
+        rc = uv_fs_mkdtemp(loop, req, path, done);
+        break;
+    case UV_FS_MKSTEMP:
+        rc = uv_fs_mkstemp(loop, req, path, done);
+        break;
+    case UV_FS_OPENDIR:
+        rc = uv_fs_opendir(loop, req, path, done);
+        break;
+    case UV_FS_READDIR:
+        rc = uv_fs_readdir(loop, req, io->directory, done);
+        break;
+    case UV_FS_CLOSEDIR:
+        rc = uv_fs_closedir(loop, req, io->directory, done);
+        break;
+    case UV_FS_SENDFILE:
+        rc = uv_fs_sendfile(loop, req, op->second->fd, io->fd, a, (size_t)b, done);
+        break;
+    default:
+        rc = UV_EINVAL;
+        break;
+    }
+    lmk_uv_fs_submitted(request, rc);
+    int status = lm_wait_request(request);
+    if (!status) {
+        lmk_Runtime *rt = scope.thread->runtime;
+        switch (kind) {
+        case UV_FS_LSTAT:
+        case UV_FS_FSTAT:
+        case UV_FS_STATFS: {
+            lm_IO *info = object(rt);
+            if (kind == UV_FS_STATFS) {
+                info->space = lm_new_block(sizeof(*info->space));
+                *info->space = *(uv_statfs_t *)req->ptr;
+            } else
+                info->stat = req->statbuf;
+            *(lm_IO **)out = info;
+            break;
+        }
+        case UV_FS_REALPATH:
+        case UV_FS_READLINK:
+            *(lmk_String *)out = text(req->ptr);
+            break;
+        case UV_FS_MKDTEMP:
+            if (lm_task_should_cancel())
+                rmdir(req->path);
+            else
+                *(lmk_String *)out = text(req->path);
+            break;
+        case UV_FS_MKSTEMP:
+        case UV_FS_OPENDIR: {
+            lm_IO *resource = object(rt);
+            if (kind == UV_FS_OPENDIR)
+                resource->directory = req->ptr;
+            else {
+                resource->fd = (uv_file)req->result;
+                resource->text = text(req->path);
+            }
+            track(resource);
+            if (lm_task_should_cancel()) {
+                dispose(resource);
+                if (kind == UV_FS_MKSTEMP)
+                    unlink(req->path);
+            } else
+                *(lm_IO **)out = resource;
+            break;
+        }
+        case UV_FS_READDIR: {
+            lmk_Array names = lm_array(NULL, (size_t)req->result, sizeof(lmk_String));
+            for (size_t i = 0; i < names.length; ++i)
+                ((lmk_String *)names.data)[i] = text(io->directory->dirents[i].name);
+            *(lmk_Array *)out = names;
+            break;
+        }
+        case UV_FS_CLOSEDIR:
+            io->directory = NULL;
+            forget(io);
+            break;
+        case UV_FS_SENDFILE:
+            *(int64_t *)out = req->result;
+            break;
+        default:
+            break;
+        }
+    }
+    uv_fs_req_cleanup(req);
+    if (kind == UV_FS_READDIR) {
+        io->directory->dirents = NULL;
+        io->directory->nentries = 0;
+    }
+    return status;
+}
+
+/* Wait for both files to become free before claiming either. This prevents
+ * opposite-direction transfers from deadlocking or racing a queued close. */
+static int extended_fs(Operation *op, lmk_TaskScope scope, void *out) {
+    lm_IO *first = op->object, *second = op->second;
+    if (!first)
+        return submit_fs(op, scope, out);
+    if (op->fsKind == UV_FS_SENDFILE &&
+        (!second || second == first || second->owner != first->owner || second->append))
+        return UV_EINVAL;
+    while (first->active || (second && second->active)) {
+        lm_Task *busy = first->active ? first->active : second->active;
+        if (lm_await_discard(busy) == LM_AWAIT_CALLER_CANCELLED)
+            return UV_ECANCELED;
+    }
+    if (first->closed || (second && second->closed))
+        return op->fsKind == UV_FS_CLOSEDIR ? 0 : UV_EBADF;
+    first->active = lmk_task_current()->landmarkHandle;
+    if (second)
+        second->active = first->active;
+    int status = submit_fs(op, scope, out);
+    first->active = NULL;
+    if (second)
+        second->active = NULL;
+    return status;
+}
+
 static int execute(Operation *op, lmk_TaskScope scope, void *out) {
     lm_IO *io = op->object;
     lmk_Runtime *rt = scope.thread->runtime;
     lmk_IoBuffer *buffer = NULL;
+    /* A close interrupts already queued waits. A fresh wait on a closed
+       timer is a bad handle, even if no operation ran between the calls. */
+    if (op->kind == TIMER_NEXT && io->closed && op->enabled) return UV_ECANCELED;
+    if (op->kind == FS_EXTENDED) return extended_fs(op, scope, out);
     if (io && (io->owner != rt || (io->closed && op->kind != FILE_CLOSE))) return UV_EBADF;
     switch (op->kind) {
     case FILE_READ: case FILE_READ_AT: case STREAM_READ: case UDP_RECEIVE: case CONSOLE_READ:
         if (op->capacity < 1 || op->capacity > INT_MAX) return UV_EINVAL;
         buffer = lmk_io_buffer_new(scope.lifetime, (size_t)op->capacity);
         break;
-    case FILE_WRITE: case FILE_WRITE_AT: case STREAM_WRITE: case UDP_SEND: case UDP_SEND_TO:
+    case FILE_WRITE: case FILE_WRITE_AT: case PIPE_PASS: case STREAM_WRITE: case UDP_SEND: case UDP_SEND_TO:
     case CONSOLE_WRITE: case CONSOLE_ERROR:
         if (op->data.length > INT_MAX) return UV_EINVAL;
         buffer = lmk_io_buffer_new(scope.lifetime, op->data.length);
@@ -590,6 +877,8 @@ static int execute(Operation *op, lmk_TaskScope scope, void *out) {
     }
 
     switch (op->kind) {
+    case PIPE_PASS:
+        return pass_handle(op, scope, buffer, out);
     case TCP_LISTEN: case TCP_CONNECT: case TCP_ACCEPT: case UDP_BIND:
     case PIPE_LISTEN: case PIPE_CONNECT: case PIPE_ACCEPT:
         if ((op->kind == TCP_ACCEPT || op->kind == PIPE_ACCEPT) && !io) return UV_EBADF;
@@ -602,6 +891,14 @@ static int execute(Operation *op, lmk_TaskScope scope, void *out) {
     case FILE_READ: case FILE_READ_AT: case FILE_WRITE: case FILE_WRITE_AT:
     case FILE_SYNC: case FILE_TRUNCATE: case FILE_CLOSE:
         return io ? serialize_file(op, scope, buffer, out) : UV_EBADF;
+    case TIMER_NEXT: {
+        lmk_UvTimer *timer = (lmk_UvTimer *)io->base;
+        if (op->generation != timer->generation) return UV_ECANCELED;
+        lmk_UvRequest *req = lmk_uv_timer_next(scope, timer);
+        int status = lm_wait_request(req);
+        if (!status) *(int64_t *)out = req->result;
+        return status;
+    }
     case SIGNAL_WAIT: {
         if (op->number <= 0 || op->number > INT_MAX || sigaction((int)op->number, NULL, NULL) < 0 || op->number == SIGKILL || op->number == SIGSTOP)
             return UV_EINVAL;
@@ -668,6 +965,7 @@ static lm_Task *schedule(Operation operation, size_t width) {
     Operation *capture = lm_new_block(sizeof(*capture));
     *capture = operation;
     lmk_Lifetime *owner=lm_destination();
+    lm_region_hold(owner,operation.second);
     lm_region_hold(owner,operation.object);
     lm_region_hold(owner,operation.data.data);
     lm_region_hold(owner,operation.path.data);
@@ -848,3 +1146,517 @@ lm_Task *lm_terminal_open(void) {
 lm_Task *lm_terminal_mode(lm_IO *const *self, bool enabled) {
     return schedule((Operation){.kind = TERMINAL_MODE, .object = *self, .enabled = enabled}, sizeof(uint8_t));
 }
+
+/* Timer storage lives independently of its Landmark aliases through uv_close.
+ * A scheduled wait retains the object and snapshots its generation so an
+ * immediate reset cannot redirect an old subscription to the new schedule. */
+static lmk_UvTimer *live_timer(lm_IO *const *self) {
+    lm_IO *io = checked(self);
+    if (io->closed) {
+        lm_uv_error(UV_EBADF);
+        return NULL;
+    }
+    return (lmk_UvTimer *)io->base;
+}
+
+lm_IO *lm_timer_start(int64_t delay, int64_t repeat) {
+    if (delay < 0 || repeat < 0) {
+        lm_uv_error(UV_EINVAL);
+        return NULL;
+    }
+    lmk_Runtime *rt = lmk_task_current()->runtime;
+    lm_IO *io = object(rt);
+    lmk_Lifetime *resource = lmk_lifetime_new(rt->owner);
+    lmk_Context context = {.staticLifetime = __static};
+    lmk_UvTimer *timer = lmk_uv_timer_new(resource, rt->owner, context);
+    bool opened = atomic_load(&timer->base.open);
+    lmk_lifetime_retire(resource);
+    int status = opened ? lmk_uv_timer_start(timer, delay, repeat) : UV_EIO;
+    if (status) {
+        if (opened)
+            lmk_uv_handle_close(&timer->base);
+        lm_uv_error(status);
+        return NULL;
+    }
+    io->base = &timer->base;
+    track(io);
+    return io;
+}
+
+lm_Task *lm_timer_next(lm_IO *const *self) {
+    lm_IO *io = checked(self);
+    uint64_t generation = io->closed ? 0 : ((lmk_UvTimer *)io->base)->generation;
+    return schedule(
+        (Operation){.kind = TIMER_NEXT, .object = io, .generation = generation, .enabled = !io->closed},
+        sizeof(int64_t));
+}
+
+void lm_timer_reset(lm_IO *const *self, int64_t delay, int64_t repeat) {
+    lmk_UvTimer *timer = live_timer(self);
+    if (timer)
+        lm_uv_error(delay < 0 || repeat < 0 ? UV_EINVAL : lmk_uv_timer_start(timer, delay, repeat));
+}
+
+void lm_timer_stop(lm_IO *const *self) {
+    lmk_UvTimer *timer = live_timer(self);
+    if (timer)
+        lm_uv_error(lmk_uv_timer_stop(timer));
+}
+
+void lm_timer_again(lm_IO *const *self) {
+    lmk_UvTimer *timer = live_timer(self);
+    if (!timer)
+        return;
+    uint64_t interval = uv_timer_get_repeat(&timer->handle);
+    if (!interval) {
+        lm_uv_error(UV_EINVAL);
+        return;
+    }
+    lmk_uv_timer_stop(timer);
+    uv_update_time(timer->base.runtime->loop);
+    lm_uv_error(uv_timer_again(&timer->handle));
+}
+
+void lm_timer_set_repeat(lm_IO *const *self, int64_t repeat) {
+    lmk_UvTimer *timer = live_timer(self);
+    if (!timer)
+        return;
+    if (repeat < 0) {
+        lm_uv_error(UV_EINVAL);
+        return;
+    }
+    uv_timer_set_repeat(&timer->handle, repeat);
+}
+
+int64_t lm_timer_repeat(lm_IO *const *self) {
+    lmk_UvTimer *timer = live_timer(self);
+    return timer ? (int64_t)uv_timer_get_repeat(&timer->handle) : 0;
+}
+
+bool lm_timer_active(lm_IO *const *self) {
+    lm_IO *io = checked(self);
+    return !io->closed && uv_is_active(io->base->handle);
+}
+
+int64_t lm_timer_due(lm_IO *const *self) {
+    lmk_UvTimer *timer = live_timer(self);
+    if (!timer || !uv_is_active(timer->base.handle))
+        return 0;
+    uv_update_time(timer->base.runtime->loop);
+    return (int64_t)uv_timer_get_due_in(&timer->handle);
+}
+
+lm_Task *lm_fs_fstat(lm_IO *const *self) {
+    return schedule((Operation){.kind = FS_EXTENDED, .fsKind = UV_FS_FSTAT, .object = checked(self)},
+                    sizeof(lm_IO *));
+}
+
+lm_Task *lm_fs_fdatasync(lm_IO *const *self) {
+    return schedule((Operation){.kind = FS_EXTENDED, .fsKind = UV_FS_FDATASYNC, .object = checked(self)},
+                    sizeof(uint8_t));
+}
+
+lm_Task *lm_fs_fchmod(lm_IO *const *self, int64_t mode) {
+    return schedule(
+        (Operation){.kind = FS_EXTENDED, .fsKind = UV_FS_FCHMOD, .object = checked(self), .offset = mode},
+        sizeof(uint8_t));
+}
+
+lm_Task *lm_fs_fchown(lm_IO *const *self, int64_t uid, int64_t gid) {
+    return schedule((Operation){.kind = FS_EXTENDED,
+                                .fsKind = UV_FS_FCHOWN,
+                                .object = checked(self),
+                                .offset = uid,
+                                .length = gid},
+                    sizeof(uint8_t));
+}
+
+lm_Task *lm_fs_futime(lm_IO *const *self, int64_t accessed, int64_t modified) {
+    return schedule((Operation){.kind = FS_EXTENDED,
+                                .fsKind = UV_FS_FUTIME,
+                                .object = checked(self),
+                                .offset = accessed,
+                                .length = modified},
+                    sizeof(uint8_t));
+}
+
+lm_Task *lm_fs_sendfile(lm_IO *const *self, lm_IO *target, int64_t offset, int64_t length) {
+    return schedule((Operation){.kind = FS_EXTENDED,
+                                .fsKind = UV_FS_SENDFILE,
+                                .object = checked(self),
+                                .second = target,
+                                .offset = offset,
+                                .length = length},
+                    sizeof(int64_t));
+}
+
+lm_Task *lm_fs_mkstemp(lmk_String path) {
+    return schedule((Operation){.kind = FS_EXTENDED, .fsKind = UV_FS_MKSTEMP, .path = path},
+                    sizeof(lm_IO *));
+}
+
+lm_Task *lm_fs_opendir(lmk_String path) {
+    return schedule((Operation){.kind = FS_EXTENDED, .fsKind = UV_FS_OPENDIR, .path = path},
+                    sizeof(lm_IO *));
+}
+
+lm_Task *lm_fs_readdir(lm_IO *const *self, int64_t capacity) {
+    return schedule(
+        (Operation){
+            .kind = FS_EXTENDED, .fsKind = UV_FS_READDIR, .object = checked(self), .capacity = capacity},
+        sizeof(lmk_Array));
+}
+
+lm_Task *lm_fs_closedir(lm_IO *const *self) {
+    return schedule((Operation){.kind = FS_EXTENDED, .fsKind = UV_FS_CLOSEDIR, .object = checked(self)},
+                    sizeof(uint8_t));
+}
+
+lm_Task *lm_fs_lstat(lmk_String path) {
+    return schedule((Operation){.kind = FS_EXTENDED, .fsKind = UV_FS_LSTAT, .path = path}, sizeof(lm_IO *));
+}
+
+lm_Task *lm_fs_statfs(lmk_String path) {
+    return schedule((Operation){.kind = FS_EXTENDED, .fsKind = UV_FS_STATFS, .path = path},
+                    sizeof(lm_IO *));
+}
+
+lm_Task *lm_fs_realpath(lmk_String path) {
+    return schedule((Operation){.kind = FS_EXTENDED, .fsKind = UV_FS_REALPATH, .path = path},
+                    sizeof(lmk_String));
+}
+
+lm_Task *lm_fs_readlink(lmk_String path) {
+    return schedule((Operation){.kind = FS_EXTENDED, .fsKind = UV_FS_READLINK, .path = path},
+                    sizeof(lmk_String));
+}
+
+lm_Task *lm_fs_link(lmk_String path, lmk_String destination) {
+    return schedule(
+        (Operation){.kind = FS_EXTENDED, .fsKind = UV_FS_LINK, .path = path, .destination = destination},
+        sizeof(uint8_t));
+}
+
+lm_Task *lm_fs_symlink(lmk_String path, lmk_String destination) {
+    return schedule(
+        (Operation){.kind = FS_EXTENDED, .fsKind = UV_FS_SYMLINK, .path = path, .destination = destination},
+        sizeof(uint8_t));
+}
+
+lm_Task *lm_fs_mkdtemp(lmk_String path) {
+    return schedule((Operation){.kind = FS_EXTENDED, .fsKind = UV_FS_MKDTEMP, .path = path},
+                    sizeof(lmk_String));
+}
+
+lm_Task *lm_fs_access(lmk_String path, int64_t mode) {
+    return schedule((Operation){.kind = FS_EXTENDED, .fsKind = UV_FS_ACCESS, .path = path, .offset = mode},
+                    sizeof(uint8_t));
+}
+
+lm_Task *lm_fs_chmod(lmk_String path, int64_t mode) {
+    return schedule((Operation){.kind = FS_EXTENDED, .fsKind = UV_FS_CHMOD, .path = path, .offset = mode},
+                    sizeof(uint8_t));
+}
+
+lm_Task *lm_fs_chown(lmk_String path, int64_t uid, int64_t gid) {
+    return schedule(
+        (Operation){.kind = FS_EXTENDED, .fsKind = UV_FS_CHOWN, .path = path, .offset = uid, .length = gid},
+        sizeof(uint8_t));
+}
+
+lm_Task *lm_fs_lchown(lmk_String path, int64_t uid, int64_t gid) {
+    return schedule(
+        (Operation){
+            .kind = FS_EXTENDED, .fsKind = UV_FS_LCHOWN, .path = path, .offset = uid, .length = gid},
+        sizeof(uint8_t));
+}
+
+lm_Task *lm_fs_utime(lmk_String path, int64_t accessed, int64_t modified) {
+    return schedule((Operation){.kind = FS_EXTENDED,
+                                .fsKind = UV_FS_UTIME,
+                                .path = path,
+                                .offset = accessed,
+                                .length = modified},
+                    sizeof(uint8_t));
+}
+
+lm_Task *lm_fs_lutime(lmk_String path, int64_t accessed, int64_t modified) {
+    return schedule((Operation){.kind = FS_EXTENDED,
+                                .fsKind = UV_FS_LUTIME,
+                                .path = path,
+                                .offset = accessed,
+                                .length = modified},
+                    sizeof(uint8_t));
+}
+int64_t lm_stat_mode(lm_IO *const *self) { return checked(self)->stat.st_mode; }
+int64_t lm_stat_device(lm_IO *const *self) { return checked(self)->stat.st_dev; }
+int64_t lm_stat_inode(lm_IO *const *self) { return checked(self)->stat.st_ino; }
+int64_t lm_stat_links(lm_IO *const *self) { return checked(self)->stat.st_nlink; }
+int64_t lm_stat_uid(lm_IO *const *self) { return checked(self)->stat.st_uid; }
+int64_t lm_stat_gid(lm_IO *const *self) { return checked(self)->stat.st_gid; }
+int64_t lm_stat_accessed(lm_IO *const *self) { return checked(self)->stat.st_atim.tv_sec; }
+int64_t lm_stat_changed(lm_IO *const *self) { return checked(self)->stat.st_ctim.tv_sec; }
+int64_t lm_stat_created(lm_IO *const *self) { return checked(self)->stat.st_birthtim.tv_sec; }
+int64_t lm_stat_blocks(lm_IO *const *self) { return checked(self)->stat.st_blocks; }
+int64_t lm_stat_block_size(lm_IO *const *self) { return checked(self)->stat.st_blksize; }
+bool lm_stat_symlink(lm_IO *const *self) { return S_ISLNK(checked(self)->stat.st_mode); }
+uint64_t lm_space_bsize(lm_IO *const *self) { return checked(self)->space->f_bsize; }
+uint64_t lm_space_blocks(lm_IO *const *self) { return checked(self)->space->f_blocks; }
+uint64_t lm_space_bfree(lm_IO *const *self) { return checked(self)->space->f_bfree; }
+uint64_t lm_space_bavail(lm_IO *const *self) { return checked(self)->space->f_bavail; }
+uint64_t lm_space_files(lm_IO *const *self) { return checked(self)->space->f_files; }
+uint64_t lm_space_ffree(lm_IO *const *self) { return checked(self)->space->f_ffree; }
+uint64_t lm_space_type(lm_IO *const *self) { return checked(self)->space->f_type; }
+
+/* Bind flags must be applied before the socket is published. */
+lm_Task *lm_udp_bind_options(lmk_String address, int64_t port, bool reuse, bool ipv6Only) {
+    return schedule(
+        (Operation){
+            .kind = UDP_BIND, .address = address, .port = port, .enabled = reuse, .ipv6Only = ipv6Only},
+        sizeof(lm_IO *));
+}
+lm_Task *lm_tcp_listen_options(lmk_String address, int64_t port, int64_t backlog, bool ipv6Only) {
+    return schedule(
+        (Operation){
+            .kind = TCP_LISTEN, .address = address, .port = port, .backlog = backlog, .ipv6Only = ipv6Only},
+        sizeof(lm_IO *));
+}
+
+/* A wildcard UDP bind may acquire a concrete local address on connect.
+ * Query the live socket because disconnect can change the port as well. */
+static int udp_endpoint(lm_IO *const *self, bool remote, int64_t *port, lmk_String *name) {
+    uv_udp_t *udp = (uv_udp_t *)lm_io_handle(self);
+    if (!udp)
+        return 0;
+    struct sockaddr_storage peer;
+    int size = sizeof peer;
+    int status = remote ? uv_udp_getpeername(udp, (struct sockaddr *)&peer, &size)
+                        : uv_udp_getsockname(udp, (struct sockaddr *)&peer, &size);
+    return status ? status : endpoint((struct sockaddr *)&peer, port, name);
+}
+
+lmk_String lm_udp_local_name(lm_IO *const *self) {
+    lmk_String name = {0};
+    int64_t port;
+    lm_uv_error(udp_endpoint(self, false, &port, &name));
+    return name;
+}
+
+int64_t lm_udp_local_port(lm_IO *const *self) {
+    int64_t port = 0;
+    lm_uv_error(udp_endpoint(self, false, &port, NULL));
+    return port;
+}
+
+lmk_String lm_udp_peer_name(lm_IO *const *self) {
+    lmk_String name = {0};
+    int64_t port;
+    lm_uv_error(udp_endpoint(self, true, &port, &name));
+    return name;
+}
+
+int64_t lm_udp_peer_port(lm_IO *const *self) {
+    int64_t port = 0;
+    lm_uv_error(udp_endpoint(self, true, &port, NULL));
+    return port;
+}
+
+/* A pair has two independently tracked endpoints. On partial initialization
+ * close descriptors that libuv has not adopted and dispose live handles. */
+static lmk_Array make_pair(bool ipc, bool duplex) {
+    uv_os_sock_t ends[2];
+    int status = duplex ? uv_socketpair(SOCK_STREAM, 0, ends, UV_NONBLOCK_PIPE, UV_NONBLOCK_PIPE)
+                        : uv_pipe(ends, UV_NONBLOCK_PIPE, UV_NONBLOCK_PIPE);
+    if (status) {
+        lm_uv_error(status);
+        return (lmk_Array){0};
+    }
+    lm_IO *pipes[2] = {0};
+    for (int i = 0; i < 2; ++i) {
+        uv_stream_t *stream;
+        pipes[i] = pipe_endpoint(&stream, ipc);
+        status = pipes[i] ? uv_pipe_open((uv_pipe_t *)stream, ends[i]) : UV_EIO;
+        if (status) {
+            for (int j = i; j < 2; ++j)
+                close(ends[j]);
+            for (int j = 0; j <= i; ++j)
+                lm_process_pipe_close(pipes[j]);
+            lm_uv_error(status);
+            return (lmk_Array){0};
+        }
+    }
+    return lm_array(pipes, 2, sizeof(lm_IO *));
+}
+
+void lm_tcp_reset(lm_IO *const *self) {
+    lm_IO *io = checked(self);
+    if (io->closed)
+        return;
+    int status = lmk_uv_tcp_reset(io->base);
+    if (status)
+        lm_uv_error(status);
+    else
+        forget(io);
+}
+
+/* Only an unsafe caller can lend a native descriptor. Return a borrowed
+ * number, never transfer ownership of an existing Landmark handle. */
+int64_t lm_descriptor(lm_IO *const *self) {
+    lm_IO *io = checked(self);
+    if (io->closed) {
+        lm_uv_error(UV_EBADF);
+        return -1;
+    }
+    if (!io->base)
+        return io->fd;
+    uv_os_fd_t fd;
+    int rc = uv_fileno(io->base->handle, &fd);
+    if (rc) {
+        lm_uv_error(rc);
+        return -1;
+    }
+    return fd;
+}
+
+/* Accept a pending IPC descriptor or wrap a caller-supplied socket. A fresh
+ * arena holds each native handle through its independent close callback. */
+static lm_IO *adopt(uv_handle_type kind, uv_pipe_t *from, int64_t fd, bool ipc) {
+    if (!from && (fd < 0 || fd > INT_MAX)) {
+        lm_uv_error(UV_EBADF);
+        return NULL;
+    }
+    if (from && uv_pipe_pending_type(from) != kind) {
+        lm_uv_error(UV_EINVAL);
+        return NULL;
+    }
+    lmk_Runtime *rt = lmk_task_current()->runtime;
+    lmk_Lifetime *resource = lmk_lifetime_new(rt->owner);
+    lmk_Context ctx = {.staticLifetime = __static};
+    lm_IO *io = object(rt);
+    if (kind == UV_TCP)
+        io->base = &lmk_tcp_new(resource, rt->owner, ctx)->base;
+    else if (kind == UV_UDP)
+        io->base = &lmk_udp_new(resource, rt->owner, ctx)->base;
+    else
+        io->base = &lmk_uv_pipe_new(resource, rt->owner, ctx, ipc)->base;
+    bool opened = atomic_load(&io->base->open);
+    lmk_lifetime_retire(resource);
+    if (!opened) {
+        if (!from)
+            close((int)fd);
+        lm_uv_error(UV_EIO);
+        return NULL;
+    }
+    uv_handle_t *h = io->base->handle;
+    int rc;
+    if (from)
+        rc = uv_accept((uv_stream_t *)from, (uv_stream_t *)h);
+    else if (kind == UV_TCP)
+        rc = uv_tcp_open((uv_tcp_t *)h, (int)fd);
+    else if (kind == UV_UDP)
+        rc = uv_udp_open((uv_udp_t *)h, (int)fd);
+    else
+        rc = uv_pipe_open((uv_pipe_t *)h, (int)fd);
+    if (rc && !from)
+        close((int)fd);
+    if (!rc && kind != UV_NAMED_PIPE)
+        rc = socket_names(io, kind == UV_TCP);
+    if (rc) {
+        lmk_uv_handle_close(io->base);
+        lm_uv_error(rc);
+        return NULL;
+    }
+    track(io);
+    return io;
+}
+
+/* Duplicate first so the caller owns the original descriptor on every path.
+ * The duplicate shares OS file status flags with the original. */
+static lm_IO *duplicate_socket(int64_t fd, uv_handle_type kind, bool ipc) {
+    if (fd < 0 || fd > INT_MAX) {
+        lm_uv_error(UV_EBADF);
+        return NULL;
+    }
+    int copy = fcntl((int)fd, F_DUPFD_CLOEXEC, 0);
+    if (copy < 0) {
+        lm_uv_error(uv_translate_sys_error(errno));
+        return NULL;
+    }
+    return adopt(kind, NULL, copy, ipc);
+}
+lm_IO *lm_tcp_from_fd(int64_t fd) { return duplicate_socket(fd, UV_TCP, false); }
+lm_IO *lm_udp_from_fd(int64_t fd) { return duplicate_socket(fd, UV_UDP, false); }
+lm_IO *lm_pipe_from_fd(int64_t fd, bool ipc) { return duplicate_socket(fd, UV_NAMED_PIPE, ipc); }
+lm_IO *lm_file_from_fd(int64_t fd) {
+    if (fd < 0 || fd > INT_MAX) {
+        lm_uv_error(UV_EBADF);
+        return NULL;
+    }
+    int copy = fcntl((int)fd, F_DUPFD_CLOEXEC, 0);
+    if (copy < 0) {
+        lm_uv_error(uv_translate_sys_error(errno));
+        return NULL;
+    }
+    lm_IO *io = object(lmk_task_current()->runtime);
+    io->fd = copy;
+    io->append = (fcntl(copy, F_GETFL) & O_APPEND) != 0;
+    track(io);
+    return io;
+}
+
+static uv_pipe_t *ipc_pipe(lm_IO *const *self) {
+    uv_pipe_t *h = (uv_pipe_t *)lm_io_handle(self);
+    if (h && !h->ipc) {
+        lm_uv_error(UV_EINVAL);
+        return NULL;
+    }
+    return h;
+}
+int64_t lm_pipe_pending(lm_IO *const *self) {
+    uv_pipe_t *pipe = ipc_pipe(self);
+    return pipe ? uv_pipe_pending_count(pipe) : 0;
+}
+bool lm_pipe_pending_tcp(lm_IO *const *self) {
+    uv_pipe_t *pipe = ipc_pipe(self);
+    return pipe && uv_pipe_pending_type(pipe) == UV_TCP;
+}
+
+lm_IO *lm_pipe_take_tcp(lm_IO *const *self) {
+    uv_pipe_t *pipe = ipc_pipe(self);
+    return pipe ? adopt(UV_TCP, pipe, -1, false) : NULL;
+}
+lm_IO *lm_pipe_take_pipe(lm_IO *const *self, bool ipc) {
+    uv_pipe_t *pipe = ipc_pipe(self);
+    return pipe ? adopt(UV_NAMED_PIPE, pipe, -1, ipc) : NULL;
+}
+
+lm_Task *lm_pipe_pass_async(lm_IO *const *self, lm_IO *other, lmk_String data) {
+    return schedule((Operation){.kind = PIPE_PASS, .object = checked(self), .second = other, .data = data},
+                    sizeof(int64_t));
+}
+
+/* Transfer synchronously so libuv cannot retain an aliased handle across a
+ * close. A nonempty payload carries the ancillary data on Unix sockets. */
+int64_t lm_pipe_pass(lm_IO *const *self, lm_IO *other, lmk_String data) {
+    uv_pipe_t *pipe = ipc_pipe(self);
+    if (!pipe)
+        return 0;
+    if (!data.length || data.length > INT_MAX || !other || other == *self) {
+        lm_uv_error(UV_EINVAL);
+        return 0;
+    }
+    uv_stream_t *stream = (uv_stream_t *)lm_io_handle(&other);
+    if (!stream)
+        return 0;
+    uv_buf_t buf = uv_buf_init((char *)data.data, (unsigned)data.length);
+    int n = uv_try_write2((uv_stream_t *)pipe, &buf, 1, stream);
+    if (n < 0) {
+        lm_uv_error(n);
+        return 0;
+    }
+    return n;
+}
+
+lmk_Array lm_pipe_pair(void) { return make_pair(false, true); }
+lmk_Array lm_ipc_pair(void) { return make_pair(true, true); }
+lmk_Array lm_pipe_one_way(void) { return make_pair(false, false); }

@@ -306,7 +306,9 @@ lmk_String lm_text_range(lmk_String data, int64_t start, int64_t end) {
   return lm_text((const char *)data.data + start, (size_t)(end - start));
 }
 
-static void system_error(int status) {
+/* Convert synchronous libuv failures into recoverable Landmark errors. */
+void lm_uv_error(int status) {
+  if (status >= 0) return;
   const char *code = uv_err_name(status), *message = uv_strerror(status);
   lm_raise(lm_text(message, strlen(message)), (lmk_String){0},
            lm_text(code, strlen(code)));
@@ -316,13 +318,13 @@ int64_t lm_unix_ms(void) {
   uv_timeval64_t time;
   int status = uv_gettimeofday(&time);
   if (status < 0) {
-    system_error(status);
+    lm_uv_error(status);
     return 0;
   }
   int64_t result;
   if (__builtin_mul_overflow(time.tv_sec, 1000, &result) ||
       __builtin_add_overflow(result, time.tv_usec / 1000, &result)) {
-    system_error(UV_ERANGE);
+    lm_uv_error(UV_ERANGE);
     return 0;
   }
   return result;
@@ -334,7 +336,7 @@ int64_t lm_unix_ms(void) {
 static const char *environment_text(lmk_String text, bool name) {
   if ((name && (!text.length || memchr(text.data, '=', text.length))) ||
       (text.length && memchr(text.data, 0, text.length))) {
-    system_error(UV_EINVAL);
+    lm_uv_error(UV_EINVAL);
     return NULL;
   }
   if (!text.length) return "";
@@ -349,7 +351,7 @@ bool lm_environment_set(lmk_String name, lmk_String value) {
   const char *data = environment_text(value, false);
   if (!data) return false;
   int status = uv_os_setenv(key, data);
-  if (status) system_error(status);
+  if (status) lm_uv_error(status);
   return status == 0;
 }
 
@@ -358,7 +360,7 @@ bool lm_environment_unset(lmk_String name) {
   if (!key) return false;
   int status = uv_os_unsetenv(key);
   if (!status || status == UV_ENOENT) return true;
-  system_error(status);
+  lm_uv_error(status);
   return false;
 }
 
@@ -378,6 +380,6 @@ lmk_String lm_environment_lookup(lmk_String name) {
       return result;
     }
   }
-  system_error(status);
+  lm_uv_error(status);
   return (lmk_String){0};
 }

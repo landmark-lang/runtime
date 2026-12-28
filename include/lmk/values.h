@@ -55,6 +55,33 @@ void *lm_at(lmk_Array a, int64_t index, size_t width);
 int64_t lm_count(const lmk_Array *a);
 int64_t lm_byte_length(const lmk_String *s);
 uint8_t lm_byte_at(const lmk_String *s, int64_t index);
+
+/* SIMD uses the ordinary uint128 ABI. Only the implementation uses hardware
+ * vector types. Offsets are element indices and lane zero comes first in
+ * memory. */
+typedef unsigned __int128 lm_V128;
+bool lm_simd_enabled(void);
+int64_t lm_simd_bitmask(lm_V128 mask, int64_t lanes);
+#define LM_SIMD_API(prefix, scalar, sum)                                       \
+  lm_V128 prefix##_load(lmk_Array data, int64_t offset);                       \
+  void prefix##_store(lm_V128 bits, lmk_Array data, int64_t offset);           \
+  lm_V128 prefix##_splat(scalar value);                                        \
+  scalar prefix##_lane(lm_V128 bits, int64_t index);                           \
+  sum prefix##_sum(lm_V128 bits);                                              \
+  lm_V128 prefix##_add(lm_V128 a, lm_V128 b);                                  \
+  lm_V128 prefix##_sub(lm_V128 a, lm_V128 b);                                  \
+  lm_V128 prefix##_mul(lm_V128 a, lm_V128 b);                                  \
+  lm_V128 prefix##_eq(lm_V128 a, lm_V128 b);                                   \
+  lm_V128 prefix##_lt(lm_V128 a, lm_V128 b)
+LM_SIMD_API(lm_u8x16, uint8_t, int64_t);
+LM_SIMD_API(lm_i32x4, int32_t, int64_t);
+LM_SIMD_API(lm_f32x4, float, float);
+LM_SIMD_API(lm_f64x2, double, double);
+#undef LM_SIMD_API
+
+/* Return the length of the leading ASCII run within [start, end). */
+int64_t lm_ascii_text(lmk_String text, int64_t start, int64_t end);
+int64_t lm_ascii_bytes(lmk_Array bytes, int64_t start, int64_t end);
 lmk_Array lm_parse_markup(lmk_String input, bool html);
 lmk_Array lm_random_bytes(int64_t count);
 lmk_Array lm_crypto_sha256(lmk_Array data);
@@ -207,6 +234,211 @@ void lm_io_shutdown(lmk_Runtime *runtime);
 /* Pure numeric address conversion. Both results use the selected arena. */
 lmk_Array lm_ip_parse(lmk_String text);
 lmk_String lm_ip_format(lmk_Array bytes);
+/* Each tick is a fresh subscription to the same loop-owned timer. */
+lm_IO *lm_timer_start(int64_t delay, int64_t repeat);
+lm_Task *lm_timer_next(lm_IO *const *self);
+void lm_timer_reset(lm_IO *const *self, int64_t delay, int64_t repeat);
+void lm_timer_stop(lm_IO *const *self);
+void lm_timer_again(lm_IO *const *self);
+void lm_timer_set_repeat(lm_IO *const *self, int64_t repeat);
+int64_t lm_timer_repeat(lm_IO *const *self);
+int64_t lm_timer_due(lm_IO *const *self);
+bool lm_timer_active(lm_IO *const *self);
+void lm_uv_error(int status);
+/* One subscription per task, with cancellation through close. */
+lm_Task *lm_loop_idle(void);
+lm_Task *lm_loop_prepare(void);
+lm_Task *lm_loop_check(void);
+lm_Task *lm_loop_poll(int64_t fd, int64_t interests);
+uint64_t lm_loop_now(void);
+uint64_t lm_loop_idle_time(void);
+lmk_Array lm_loop_types(void);
+int64_t lm_loop_timeout(void);
+int64_t lm_loop_descriptor(void);
+int64_t lm_loop_handles(void);
+lm_Task *lm_entropy(int64_t count);
+/* File metadata, streaming directories and path operations. */
+lm_Task *lm_fs_fstat(lm_IO *const *self);
+lm_Task *lm_fs_fdatasync(lm_IO *const *self);
+lm_Task *lm_fs_fchmod(lm_IO *const *self, int64_t mode);
+lm_Task *lm_fs_fchown(lm_IO *const *self, int64_t uid, int64_t gid);
+lm_Task *lm_fs_futime(lm_IO *const *self, int64_t accessed, int64_t modified);
+lm_Task *lm_fs_sendfile(lm_IO *const *self, lm_IO *target, int64_t offset, int64_t length);
+lm_Task *lm_fs_mkstemp(lmk_String path);
+lm_Task *lm_fs_opendir(lmk_String path);
+lm_Task *lm_fs_readdir(lm_IO *const *self, int64_t capacity);
+lm_Task *lm_fs_closedir(lm_IO *const *self);
+lm_Task *lm_fs_lstat(lmk_String path);
+lm_Task *lm_fs_statfs(lmk_String path);
+lm_Task *lm_fs_realpath(lmk_String path);
+lm_Task *lm_fs_readlink(lmk_String path);
+lm_Task *lm_fs_link(lmk_String path, lmk_String destination);
+lm_Task *lm_fs_symlink(lmk_String path, lmk_String destination);
+lm_Task *lm_fs_mkdtemp(lmk_String path);
+lm_Task *lm_fs_access(lmk_String path, int64_t mode);
+lm_Task *lm_fs_chmod(lmk_String path, int64_t mode);
+lm_Task *lm_fs_chown(lmk_String path, int64_t uid, int64_t gid);
+lm_Task *lm_fs_lchown(lmk_String path, int64_t uid, int64_t gid);
+lm_Task *lm_fs_utime(lmk_String path, int64_t accessed, int64_t modified);
+lm_Task *lm_fs_lutime(lmk_String path, int64_t accessed, int64_t modified);
+int64_t lm_stat_mode(lm_IO *const *self);
+int64_t lm_stat_device(lm_IO *const *self);
+int64_t lm_stat_inode(lm_IO *const *self);
+int64_t lm_stat_links(lm_IO *const *self);
+int64_t lm_stat_uid(lm_IO *const *self);
+int64_t lm_stat_gid(lm_IO *const *self);
+int64_t lm_stat_accessed(lm_IO *const *self);
+int64_t lm_stat_changed(lm_IO *const *self);
+int64_t lm_stat_created(lm_IO *const *self);
+int64_t lm_stat_blocks(lm_IO *const *self);
+int64_t lm_stat_block_size(lm_IO *const *self);
+bool lm_stat_symlink(lm_IO *const *self);
+uint64_t lm_space_bsize(lm_IO *const *self);
+uint64_t lm_space_blocks(lm_IO *const *self);
+uint64_t lm_space_bfree(lm_IO *const *self);
+uint64_t lm_space_bavail(lm_IO *const *self);
+uint64_t lm_space_files(lm_IO *const *self);
+uint64_t lm_space_ffree(lm_IO *const *self);
+uint64_t lm_space_type(lm_IO *const *self);
+/* Immediate network and terminal controls. */
+void lm_tcp_no_delay(lm_IO *const *self, bool enabled);
+void lm_tcp_keepalive(lm_IO *const *self, bool enabled, int64_t seconds);
+void lm_tcp_accepts(lm_IO *const *self, bool enabled);
+int64_t lm_socket_send_size(lm_IO *const *self);
+int64_t lm_socket_receive_size(lm_IO *const *self);
+void lm_socket_send_buffer(lm_IO *const *self, int64_t bytes);
+void lm_socket_receive_buffer(lm_IO *const *self, int64_t bytes);
+bool lm_stream_readable(lm_IO *const *self);
+bool lm_stream_writable(lm_IO *const *self);
+int64_t lm_stream_queued(lm_IO *const *self);
+int64_t lm_stream_try_write(lm_IO *const *self, lmk_String data);
+void lm_udp_disconnect(lm_IO *const *self);
+int64_t lm_udp_queued(lm_IO *const *self);
+int64_t lm_udp_pending(lm_IO *const *self);
+void lm_udp_broadcast(lm_IO *const *self, bool enabled);
+void lm_udp_ttl(lm_IO *const *self, int64_t hops);
+void lm_udp_loop(lm_IO *const *self, bool enabled);
+void lm_udp_multicast_ttl(lm_IO *const *self, int64_t hops);
+void lm_udp_interface(lm_IO *const *self, lmk_String address);
+void lm_udp_membership(lm_IO *const *self, lmk_String group, lmk_String address, lmk_String source,
+                       bool join);
+int64_t lm_udp_try_send(lm_IO *const *self, lmk_String data);
+int64_t lm_udp_try_send_to(lm_IO *const *self, lmk_String data, lmk_String address, int64_t port);
+lmk_String lm_pipe_local(lm_IO *const *self);
+lmk_String lm_pipe_peer(lm_IO *const *self);
+void lm_pipe_permissions(lm_IO *const *self, bool read, bool write);
+int64_t lm_tty_columns(lm_IO *const *self);
+int64_t lm_tty_rows(lm_IO *const *self);
+lm_Task *lm_udp_bind_options(lmk_String address, int64_t port, bool reuse, bool ipv6Only);
+lm_Task *lm_tcp_listen_options(lmk_String address, int64_t port, int64_t backlog, bool ipv6Only);
+lmk_String lm_udp_local_name(lm_IO *const *self);
+int64_t lm_udp_local_port(lm_IO *const *self);
+lmk_String lm_udp_peer_name(lm_IO *const *self);
+int64_t lm_udp_peer_port(lm_IO *const *self);
+lmk_Array lm_pipe_pair(void);
+void lm_tcp_reset(lm_IO *const *self);
+/* Copied system snapshots and process controls. */
+typedef struct lm_Host lm_Host;
+lmk_String lm_cwd(void);
+lmk_String lm_executable(void);
+lmk_String lm_home(void);
+lmk_String lm_temp(void);
+lmk_String lm_hostname(void);
+lmk_String lm_uv_version(void);
+void lm_chdir(lmk_String name);
+lmk_Array lm_environment_entries(void);
+lmk_String lm_os_name(void);
+lmk_String lm_os_release(void);
+lmk_String lm_os_version(void);
+lmk_String lm_os_machine(void);
+double lm_uptime(void);
+lmk_Array lm_load_average(void);
+uint64_t lm_available_memory(void);
+int64_t lm_parallelism(void);
+lmk_Array lm_cpus(void);
+lmk_Array lm_interfaces(void);
+lmk_String lm_interface_name(int64_t index);
+lmk_String lm_interface_id(int64_t index);
+lm_Host *lm_current_user(void);
+lm_Host *lm_user_info(int64_t uid);
+lm_Host *lm_group_info(int64_t gid);
+lm_Host *lm_resource_usage(void);
+lm_Host *lm_loop_metrics(void);
+int64_t lm_process_id(void);
+int64_t lm_process_parent(void);
+uint64_t lm_resident_memory(void);
+lmk_String lm_process_title(void);
+void lm_set_title(lmk_String title);
+void lm_signal_send(int64_t pid, int64_t number);
+int64_t lm_priority(int64_t pid);
+void lm_set_priority(int64_t pid, int64_t priority);
+int64_t lm_current_cpu(void);
+int64_t lm_thread_priority(void);
+void lm_thread_set_priority(int64_t value);
+lmk_Array lm_affinity(void);
+void lm_set_affinity(lmk_Array mask);
+lmk_String lm_env_value(lm_Host *const *self);
+lmk_String lm_env_name(lm_Host *const *self);
+uint64_t lm_cpu_time_irq(lm_Host *const *self);
+uint64_t lm_cpu_time_idle(lm_Host *const *self);
+uint64_t lm_cpu_time_sys(lm_Host *const *self);
+uint64_t lm_cpu_time_nice(lm_Host *const *self);
+uint64_t lm_cpu_time_user(lm_Host *const *self);
+int64_t lm_cpu_speed(lm_Host *const *self);
+lmk_String lm_cpu_model(lm_Host *const *self);
+lmk_Array lm_net_mac(lm_Host *const *self);
+bool lm_net_local(lm_Host *const *self);
+lmk_String lm_net_mask(lm_Host *const *self);
+lmk_String lm_net_address(lm_Host *const *self);
+lmk_String lm_net_name(lm_Host *const *self);
+int64_t lm_user_gid(lm_Host *const *self);
+int64_t lm_user_uid(lm_Host *const *self);
+lmk_String lm_user_shell(lm_Host *const *self);
+lmk_String lm_user_home(lm_Host *const *self);
+lmk_String lm_user_name(lm_Host *const *self);
+lmk_Array lm_user_members(lm_Host *const *self);
+uint64_t lm_metrics_events_waiting(lm_Host *const *self);
+uint64_t lm_metrics_events(lm_Host *const *self);
+uint64_t lm_metrics_loop_count(lm_Host *const *self);
+uint64_t lm_usage_ru_isrss(lm_Host *const *self);
+uint64_t lm_usage_ru_idrss(lm_Host *const *self);
+uint64_t lm_usage_ru_ixrss(lm_Host *const *self);
+uint64_t lm_usage_ru_msgrcv(lm_Host *const *self);
+uint64_t lm_usage_ru_msgsnd(lm_Host *const *self);
+uint64_t lm_usage_ru_nswap(lm_Host *const *self);
+uint64_t lm_usage_ru_nsignals(lm_Host *const *self);
+uint64_t lm_usage_ru_nivcsw(lm_Host *const *self);
+uint64_t lm_usage_ru_nvcsw(lm_Host *const *self);
+uint64_t lm_usage_ru_oublock(lm_Host *const *self);
+uint64_t lm_usage_ru_inblock(lm_Host *const *self);
+uint64_t lm_usage_ru_majflt(lm_Host *const *self);
+uint64_t lm_usage_ru_minflt(lm_Host *const *self);
+uint64_t lm_usage_ru_maxrss(lm_Host *const *self);
+uint64_t lm_usage_ru_stime(lm_Host *const *self);
+uint64_t lm_usage_ru_utime(lm_Host *const *self);
+int64_t lm_child_pid(lm_Child *const *self);
+void lm_child_signal(lm_Child *const *self, int64_t number);
+/* Borrowed descriptors and IPC endpoints. */
+int64_t lm_descriptor(lm_IO *const *self);
+lm_IO *lm_tcp_from_fd(int64_t fd);
+lm_IO *lm_udp_from_fd(int64_t fd);
+lm_IO *lm_pipe_from_fd(int64_t fd, bool ipc);
+lm_IO *lm_file_from_fd(int64_t fd);
+int64_t lm_pipe_pending(lm_IO *const *self);
+bool lm_pipe_pending_tcp(lm_IO *const *self);
+lm_IO *lm_pipe_take_tcp(lm_IO *const *self);
+lm_IO *lm_pipe_take_pipe(lm_IO *const *self, bool ipc);
+lm_Task *lm_pipe_pass_async(lm_IO *const *self, lm_IO *other, lmk_String data);
+int64_t lm_pipe_pass(lm_IO *const *self, lm_IO *other, lmk_String data);
+lmk_Array lm_ipc_pair(void);
+lmk_Array lm_pipe_one_way(void);
+int64_t lm_unix_ns(void);
+/* Unsafe native-module boundary. Symbol addresses are valid only while open. */
+typedef struct lm_Library lm_Library;
+lm_Library *lm_library_open(lmk_String path);
+void *lm_library_symbol(lm_Library *const *self, lmk_String name);
+void lm_library_close(lm_Library *const *self);
+
 lm_Task *lm_tcp_listen(lmk_String address, int64_t port, int64_t backlog);
 lm_Task *lm_tcp_accept(lm_IO *const *self);
 int64_t lm_io_local_port(lm_IO *const *self);
@@ -263,6 +495,8 @@ int64_t lm_stat_size(lm_IO *const *self);
 int64_t lm_stat_modified(lm_IO *const *self);
 bool lm_stat_directory(lm_IO *const *self);
 bool lm_stat_file(lm_IO *const *self);
+lmk_String lm_io_local_address(lm_IO *const *self);
+lmk_String lm_file_path(lm_IO *const *self);
 lmk_String lm_event_name(lm_IO *const *self);
 bool lm_event_renamed(lm_IO *const *self);
 bool lm_event_changed(lm_IO *const *self);

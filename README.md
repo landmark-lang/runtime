@@ -8,6 +8,7 @@
 - [Task coordination and child processes](#task-coordination-and-child-processes)
 - [Lifetime Guardrails](#lifetime-guardrails)
 - [Hierarchical Memory Safety & Runtime Reflection](#hierarchical-memory-safety--runtime-reflection)
+- [SIMD and ASCII scanning](#simd-and-ascii-scanning)
 - [Core Runtime APIs](#core-runtime-apis)
 - [I/O Wrapper APIs](#io-wrapper-apis)
 - [High-Level API Reference](#high-level-api-reference)
@@ -64,6 +65,22 @@ The Landmark bindings use `lm_spawn` for each operation and `lm_wait_request` to
 The owner loop tracks open files and handles. Socket and pipe copies share close state. Listeners hold a loop reference while accepting. Files serialize access to the descriptor, including close. Native read and write buffers belong to a temporary lifetime. Results are copied out before that lifetime is released.
 
 `lm_task_cancel` detaches a waiter, stops a subscription or requests cancellation from libuv. When a worker or write cannot stop immediately, its original callback still owns the request. The producer publishes cancellation only after returning through cleanup. Generated code uses `lm_await_into` for typed waits and `lm_task_observe` for outcome views. A recoverable I/O failure retains its libuv name and message.
+
+### Reusable timers and event subscriptions
+
+`lmk_uv_timer_start(timer, delay, repeat)` arms a loop-owned handle in milliseconds. A zero repeat fires once. `lmk_uv_timer_next(scope, timer)` attaches a single request or returns the latest unread tick immediately. The callback counts delivered libuv events, so the sequence measures actual callbacks rather than elapsed wall time. An outstanding request references the loop. Cancelling it detaches the waiter and unreferences the timer. Tick delivery does the same before waking the producer.
+
+Stopping or replacing the schedule advances its generation. Queued waits check their captured generation, and parked waits receive `UV_ECANCELED`. Closing invalidates every alias and retains native storage through the close callback. A fresh wait after close reports `UV_EBADF`. The separate `landmark_task_sleep` path closes its one-shot handle after delivery or cancellation.
+
+`events.c` implements one-shot idle, prepare, check and descriptor readiness tasks. Each subscription keeps the producer parked through `uv_close`. The close callback enqueues the producer once. The check phase sends an asynchronous wake so a quiet poll can complete. Entropy requests stay parked until the worker callback, even when the worker cannot be cancelled.
+
+The runtime owns loop execution, allocator configuration, scheduling handles and shutdown. The public loop API exposes snapshots and observations. A borrowed provider descriptor is for an external host to observe only. Polling a descriptor owned by another active watcher is unsafe.
+
+### Native resources and host snapshots
+
+`objects.c` serializes file and directory operations through the active task on each object. Transfers claim both files together. Directory names, temporary paths and filesystem statistics are copied before request cleanup. Queued IPC transfers hold a private duplicate through the write callback. The synchronous `tryPass` path borrows the handle for one call.
+
+`options.c` validates stream, socket and terminal controls on the owner loop. `system.c` copies environment, CPU, network, account and process snapshots into the destination arena. Optional system queries can return `UV_ENOSYS` on older providers. `library.c` ties native library cleanup to the handle's arena. Explicit close invalidates borrowed symbols immediately.
 
 ### Queue Wake Lock
 Each runtime holds a `uv_async_t wake` handle that is **unreferenced by default** so it does not prevent `uv_run` from exiting when all real I/O work is complete.
@@ -378,6 +395,16 @@ Before a thread reaches terminal runtime shutdown, the runtime dispatches `lmk$o
 
 ---
 
+## SIMD and ASCII scanning
+
+The `std:math/simd` module passes each 16-byte value through the existing `uint128` calling convention. Native vector types stay inside `src/types/simd.c`. A load or store checks the array element width and the complete range before copying. Offsets count elements. The first element in memory is lane zero, even when the address lacks vector alignment. No vector operation retains the source array or allocates an arena.
+
+GCC and Clang builds use packed operations when the compilation target includes AArch64 NEON or x86 SSE2. Other targets use scalar operations. The runtime never probes the build machine for additional CPU features. `lm_simd_enabled()` reports the selected implementation. `LMK_NO_SIMD=1 lmc build` selects the scalar implementation for a Landmark package. For a standalone Meson build, pass `-Dc_args=-DLMK_NO_SIMD=1` at setup. The C toolchain may still optimize ordinary scalar loops.
+
+`lm_ascii_text` and `lm_ascii_bytes` scan a checked half-open byte range. They return the number of bytes before the first high bit. The UTF-8 cursor handles non-ASCII decoding, error recovery and replacement characters. The scan has no alignment, padding or terminator requirement.
+
+The `SIMD lanes and ASCII ranges` test checks all byte operand pairs and short ranges at different offsets. The `ASCII prefix scanning` benchmark repeatedly scans a 64 KiB buffer. Running `test_simd --benchmark` from a release build prints the backend, byte count and elapsed time.
+
 ## Core Runtime APIs
 - Scheduler:
   - `lmk_runtime_enqueue`
@@ -428,6 +455,8 @@ Before a thread reaches terminal runtime shutdown, the runtime dispatches `lmk$o
 
 ### Timers and signals
 - `lmk_uv_timer_new`
+- `lmk_uv_timer_start`
+- `lmk_uv_timer_next`
 - `lmk_uv_timer_wait`
 - `lmk_uv_timer_stop`
 - `lmk_uv_signal_new`

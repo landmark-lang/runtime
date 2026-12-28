@@ -34,7 +34,11 @@ sources = [
     # I/O.
     'src/io/console.c',
     'src/io/libuv.c',
+    'src/io/options.c',
+    'src/io/system.c',
+    'src/io/library.c',
     'src/io/objects.c',
+    'src/io/events.c',
 
     # High-level I/O abstractions.
     'src/io/landmark_console.c',
@@ -62,6 +66,7 @@ sources = [
     'src/types/reflect.c',
     'src/types/string.c',
     'src/types/values.c',
+    'src/types/simd.c',
     'src/types/number.c',
     'src/types/regex.c',
 
@@ -164,6 +169,14 @@ values_test = executable('test_values', 'tests/values.c',
 )
 test('runtime values', values_test)
 
+simd_test = executable('test_simd', 'tests/simd.c',
+    include_directories : incdir,
+    link_with : lmk_rt,
+    dependencies : example_deps,
+)
+test('SIMD lanes and ASCII ranges', simd_test)
+benchmark('ASCII prefix scanning', simd_test, args : ['--benchmark'])
+
 tasks_test = executable('test_tasks', 'tests/tasks.c',
     include_directories : incdir,
     link_with : lmk_rt,
@@ -175,6 +188,13 @@ test('native timers and redirected output', find_program('python3'),
     args : [files('tests/timers.py'), timers_example],
     timeout : 25,
 )
+
+events_test = executable('test_events', 'tests/events.c',
+    include_directories : incdir,
+    link_with : lmk_rt,
+    dependencies : example_deps,
+)
+test('timers, readiness and cancellation', events_test, timeout : 15)
 
 io_test = executable('test_io', 'tests/io.c',
     include_directories : incdir,

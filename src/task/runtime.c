@@ -684,6 +684,8 @@ void lmk_runtime_init(lmk_Runtime* runtime, uv_loop_t* loop, size_t budget) {
     runtime->schedulerState.currentTask = null;
     uv_mutex_init(&runtime->schedulerState.localLock);
 
+    // Collect time inside the I/O provider for EventLoop::idleNanoseconds.
+    (void)uv_loop_configure(loop, UV_METRICS_IDLE_TIME);
     uv_idle_init(loop, &runtime->scheduler);
     runtime->scheduler.data = runtime;
 

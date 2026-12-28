@@ -151,6 +151,7 @@ typedef enum {
     lmk_UvRequestFsEvent,
     lmk_UvRequestFsPoll,
     lmk_UvRequestGetAddrInfo,
+    lmk_UvRequestTick,
     lmk_UvRequestGetNameInfo,
 } lmk_UvRequestKind;
 
@@ -921,6 +922,9 @@ typedef struct __lmk_UvTty {
 typedef struct __lmk_UvTimer {
     lmk_UvHandleBase base;
     uv_timer_t handle;
+    /* A reusable timer retains one unread sequence number, never a queue. */
+    int64_t ticks, delivered;
+    uint64_t generation;
 } lmk_UvTimer;
 
 typedef struct __lmk_UvSignal {
@@ -1290,6 +1294,9 @@ lmk_UvTty* lmk_uv_tty_new(lmk_Lifetime* lifetime, lmk_Thread* thread, lmk_Contex
 int lmk_uv_tty_set_mode(lmk_UvTty* tty, uv_tty_mode_t mode);
 int lmk_uv_tty_reset_mode(void);
 
+/* The caller keeps the private transfer handle open through completion. */
+lmk_UvRequest *lmk_uv_stream_pass(lmk_TaskScope scope, uv_stream_t *stream,
+                                  lmk_IoBuffer *buffer, uv_stream_t *transfer);
 lmk_UvRequest* lmk_uv_stream_write(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, uv_stream_t* stream, lmk_IoBuffer* buffer);
 lmk_UvRequest* lmk_uv_stream_read(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, uv_stream_t* stream, lmk_IoBuffer* buffer);
 lmk_UvRequest* lmk_uv_stream_shutdown(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, uv_stream_t* stream);
@@ -1300,12 +1307,21 @@ lmk_UvRequest* lmk_uv_fs_write(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk
 lmk_UvRequest* lmk_uv_fs_close(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, uv_loop_t* loop, uv_file file);
 lmk_UvRequest* lmk_uv_fs_stat(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, uv_loop_t* loop, const char* path);
 lmk_UvRequest* lmk_uv_fs_scandir(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, uv_loop_t* loop, const char* path, int flags);
+/* The caller cleans extended requests after copying callback-owned results. */
+lmk_UvRequest *lmk_uv_fs_begin(lmk_TaskScope scope);
+void lmk_uv_fs_ready(uv_fs_t *req);
+void lmk_uv_fs_submitted(lmk_UvRequest *request, int status);
 lmk_UvRequest *lmk_uv_fs_change(lmk_TaskScope scope, uv_fs_type kind, uv_file fd,
                                  const char *path, const char *destination, int64_t length);
 int lmk_uv_fs_scandir_next(lmk_UvRequest* request, uv_dirent_t* entry);
 
 lmk_UvTimer* lmk_uv_timer_new(lmk_Lifetime* lifetime, lmk_Thread* thread, lmk_Context parentContext);
+/* Zero repeat is the auto-closing sleep path. A positive repeat registers
+ * the first wait on a reusable timer. Call next for subsequent ticks and
+ * close the handle when finished. Cancelling a tick only detaches that wait. */
 lmk_UvRequest* lmk_uv_timer_wait(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, lmk_UvTimer* timer, uint64_t timeout, uint64_t repeat);
+int lmk_uv_timer_start(lmk_UvTimer *timer, uint64_t delay, uint64_t repeat);
+lmk_UvRequest *lmk_uv_timer_next(lmk_TaskScope scope, lmk_UvTimer *timer);
 int lmk_uv_timer_stop(lmk_UvTimer* timer);
 
 /**
@@ -1368,6 +1384,7 @@ lmk_LandmarkTTYStream* lmk_tty_stream_acquire(lmk_Thread* thread, uv_file fd, in
 void lmk_tty_stream_release(lmk_LandmarkTTYStream* stream);
 uv_stream_t* lmk_tty_stream_uv(lmk_LandmarkTTYStream* stream);
 
+int lmk_uv_tcp_reset(lmk_UvHandleBase *handle);
 int lmk_uv_handle_close(lmk_UvHandleBase* handle);
 
 /**
