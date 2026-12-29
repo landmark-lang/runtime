@@ -1287,6 +1287,9 @@ int lmk_uv_tcp_bind(lmk_UvTcp* tcp, const struct sockaddr* address, unsigned int
 lmk_UvRequest* lmk_uv_tcp_connect(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, lmk_UvTcp* tcp, const struct sockaddr* address);
 lmk_UvRequest* lmk_uv_tcp_accept(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, lmk_UvTcp* server, lmk_UvTcp* client, int backlog);
 
+/* A concrete family requests an OS descriptor before the first bind. */
+lmk_UvUdp* lmk_uv_udp_new_ex(lmk_Lifetime* lifetime, lmk_Thread* thread, lmk_Context parentContext,
+                             unsigned family, int *status);
 lmk_UvUdp* lmk_uv_udp_new(lmk_Lifetime* lifetime, lmk_Thread* thread, lmk_Context parentContext);
 int lmk_uv_udp_bind(lmk_UvUdp* udp, const struct sockaddr* address, unsigned int flags);
 int lmk_uv_udp_connect(lmk_UvUdp* udp, const struct sockaddr* address);

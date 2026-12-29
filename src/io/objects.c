@@ -18,6 +18,10 @@
 #include <limits.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/socket.h>
+#ifdef __APPLE__
+#include <pthread.h>
+#endif
 #include <unistd.h>
 
 /* Parse only complete literals. uv_inet_pton accepts a C string, so
@@ -106,14 +110,42 @@ typedef struct {
     lm_IO *second;
     lm_IO *object;
     lmk_String address, host, path, destination, data;
-    bool enabled, ipv6Only;
+    bool enabled, ipv6Only, reusePort, sharedUdp;
     uint64_t generation;
     int64_t port, backlog, capacity, offset, length, interval, number;
 } Operation;
 
+#ifdef __APPLE__
+/* Darwin allows duplicate binds but can direct all unicast traffic to
+ * the last socket. For TCP listeners and unconnected UDP workers, duplicate
+ * the descriptor per loop and let the kernel service one shared queue.
+ * Only bind and close take the lock. Never touch another loop's uv handles. */
+typedef struct SharedListener {
+    struct SharedListener *next;
+    struct sockaddr_storage address;
+    int fd, backlog;
+    bool ipv6Only, udp;
+} SharedListener;
+
+static pthread_mutex_t listenerLock = PTHREAD_MUTEX_INITIALIZER;
+static SharedListener *listeners;
+
+static void detach_listener(SharedListener *entry) {
+    if (!entry) return;
+    pthread_mutex_lock(&listenerLock);
+    SharedListener **slot = &listeners;
+    while (*slot && *slot != entry) slot = &(*slot)->next;
+    if (*slot) *slot = entry->next;
+    pthread_mutex_unlock(&listenerLock);
+}
+#endif
+
 /* Only live resources join the owner list. Immutable metadata and packet
  * snapshots need no shutdown hook. */
 struct lm_IO {
+#ifdef __APPLE__
+    SharedListener *shared;
+#endif
     lmk_Runtime *owner;
     lm_IO *next, **link;
     lmk_UvHandleBase *base;
@@ -121,12 +153,21 @@ struct lm_IO {
     uv_statfs_t *space;
     uv_file fd;
     lm_Task *active;
-    bool closed, eof, append;
+    bool closed, eof, append, sharedUdp;
     int64_t localPort, peerPort;
     lmk_String peer, text;
     unsigned flags;
     uv_stat_t stat;
 };
+
+#ifdef __APPLE__
+/* The registry node must outlive dispose even when an arena spans chunks.
+ * Allocate it with its owner and only for listeners requesting port reuse. */
+typedef struct {
+    lm_IO io;
+    SharedListener entry;
+} ReusableServer;
+#endif
 
 static lm_IO *object(lmk_Runtime *owner) {
     lm_IO *io = lm_new_block(sizeof(*io));
@@ -166,6 +207,10 @@ static void dispose(void *raw){
     if(!io->link)return;
     // Restore terminal settings before uv_close can invalidate the fd.
     forget(io);
+#ifdef __APPLE__
+    // Unpublish before libuv can close and the OS can recycle this number.
+    detach_listener(io->shared);
+#endif
     if(io->base)lmk_uv_handle_close(io->base);
     else if (io->directory) {
         uv_fs_t req;
@@ -290,6 +335,133 @@ static int socket_names(lm_IO *io, bool peer) {
     return status ? status : endpoint(address, &io->peerPort, &io->peer);
 }
 
+/* Apply port sharing independently of address reuse, including with the
+ * bundled pre-1.49 libuv headers. Never silently drop the requested option. */
+static int enable_reuse_port(int fd) {
+#if defined(SO_REUSEPORT_LB) || defined(SO_REUSEPORT)
+#ifdef SO_REUSEPORT_LB
+    const int option = SO_REUSEPORT_LB;
+#else
+    const int option = SO_REUSEPORT;
+#endif
+    int enabled = 1;
+    return setsockopt(fd, SOL_SOCKET, option, &enabled, sizeof(enabled)) < 0
+        ? uv_translate_sys_error(errno) : 0;
+#else
+    (void)fd;
+    return UV_ENOTSUP;
+#endif
+}
+
+/* Set the option before binding. libuv owns the descriptor only on
+ * success. Every later error uses the standard handle close path. */
+static int open_reusable(uv_handle_t *handle, int family) {
+    int kind = handle->type == UV_UDP ? SOCK_DGRAM : SOCK_STREAM;
+#ifdef SOCK_CLOEXEC
+    kind |= SOCK_CLOEXEC;
+#endif
+    int fd = socket(family, kind, 0);
+    if (fd < 0) return uv_translate_sys_error(errno);
+#ifndef SOCK_CLOEXEC
+    if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) {
+        int error = uv_translate_sys_error(errno);
+        close(fd);
+        return error;
+    }
+#endif
+    int rc = enable_reuse_port(fd);
+    if (!rc) rc = handle->type == UV_UDP ? uv_udp_open((uv_udp_t *)handle, fd)
+                                         : uv_tcp_open((uv_tcp_t *)handle, fd);
+    if (rc) close(fd);
+    return rc;
+}
+
+#ifdef __APPLE__
+/* Compare numeric endpoints without sockaddr padding. Port zero must always
+ * allocate a new endpoint, whose actual port can then be joined by peers. */
+static bool same_endpoint(const struct sockaddr *a, const struct sockaddr *b) {
+    if (a->sa_family != b->sa_family) return false;
+    if (a->sa_family == AF_INET) {
+        const struct sockaddr_in *x = (const struct sockaddr_in *)a, *y = (const struct sockaddr_in *)b;
+        return x->sin_port == y->sin_port && x->sin_addr.s_addr == y->sin_addr.s_addr;
+    }
+    const struct sockaddr_in6 *x = (const struct sockaddr_in6 *)a, *y = (const struct sockaddr_in6 *)b;
+    return x->sin6_port == y->sin6_port && x->sin6_scope_id == y->sin6_scope_id &&
+        memcmp(&x->sin6_addr, &y->sin6_addr, sizeof(x->sin6_addr)) == 0;
+}
+
+/* Called with listenerLock held. No task may suspend during publication. */
+static int join_listener(lm_IO *io, const struct sockaddr *address, SharedListener *entry) {
+    uv_handle_t *handle = io->base->handle;
+    SharedListener *peer = listeners;
+    while (peer && (peer->udp != entry->udp ||
+           !same_endpoint(address, (const struct sockaddr *)&peer->address)))
+        peer = peer->next;
+    int rc;
+    if (peer) {
+        if (entry->ipv6Only != peer->ipv6Only || entry->backlog != peer->backlog)
+            return UV_EINVAL;
+        int copy = fcntl(peer->fd, F_DUPFD_CLOEXEC, 0);
+        if (copy < 0) return uv_translate_sys_error(errno);
+        rc = entry->udp ? uv_udp_open((uv_udp_t *)handle, copy) : uv_tcp_open((uv_tcp_t *)handle, copy);
+        if (rc) close(copy);
+    } else {
+        rc = open_reusable(handle, address->sa_family);
+        if (!rc) {
+            rc = entry->udp
+                ? uv_udp_bind((uv_udp_t *)handle, address, entry->ipv6Only ? UV_UDP_IPV6ONLY : 0)
+                : uv_tcp_bind((uv_tcp_t *)handle, address, entry->ipv6Only ? UV_TCP_IPV6ONLY : 0);
+        }
+    }
+    if (!rc && !entry->udp) rc = lmk_uv_listen(io->base, entry->backlog);
+    int size = sizeof(entry->address);
+    struct sockaddr *local = (struct sockaddr *)&entry->address;
+    if (!rc) rc = entry->udp ? uv_udp_getsockname((uv_udp_t *)handle, local, &size)
+                             : uv_tcp_getsockname((uv_tcp_t *)handle, local, &size);
+    if (!rc) rc = uv_fileno(handle, &entry->fd);
+    if (!rc) {
+        entry->next = listeners;
+        listeners = entry;
+        io->shared = entry;
+    }
+    return rc;
+}
+
+/* The registry is process-local. Each loop owns and closes its descriptor. */
+static int share_queue(lm_IO *io, const struct sockaddr *address, const Operation *op) {
+    SharedListener *entry = &((ReusableServer *)io)->entry;
+    *entry = (SharedListener){.backlog = (int)op->backlog, .ipv6Only = op->ipv6Only,
+                              .udp = op->kind == UDP_BIND};
+    pthread_mutex_lock(&listenerLock);
+    int rc = join_listener(io, address, entry);
+    pthread_mutex_unlock(&listenerLock);
+    return rc;
+}
+#endif
+
+/* A normal bind never joins a reuse group. On platforms with native
+ * distribution each event loop independently sets SO_REUSEPORT and binds. */
+static int bind_server(lm_IO *io, const struct sockaddr *address, const Operation *op) {
+    if (op->ipv6Only && address->sa_family != AF_INET6) return UV_EINVAL;
+#ifdef __APPLE__
+    if ((op->kind == TCP_LISTEN && op->reusePort) || op->sharedUdp)
+        return share_queue(io, address, op);
+#endif
+    int rc = 0;
+    if (op->kind == UDP_BIND) {
+        if (op->reusePort) {
+            uv_os_fd_t fd;
+            rc = uv_fileno(io->base->handle, &fd);
+            if (!rc) rc = enable_reuse_port(fd);
+        }
+        return rc ? rc : lmk_uv_udp_bind((lmk_UvUdp *)io->base, address,
+            (op->enabled ? UV_UDP_REUSEADDR : 0) | (op->ipv6Only ? UV_UDP_IPV6ONLY : 0));
+    }
+    if (op->reusePort) rc = open_reusable(io->base->handle, address->sa_family);
+    if (!rc) rc = lmk_uv_tcp_bind((lmk_UvTcp *)io->base, address, op->ipv6Only ? UV_TCP_IPV6ONLY : 0);
+    return rc ? rc : lmk_uv_listen(io->base, (int)op->backlog);
+}
+
 /* The candidate belongs to this operation until publication. In particular,
  * cancellation after a successful connect/accept must close the candidate,
  * never the listening socket or an unrelated connection. */
@@ -307,17 +479,30 @@ static int open_socket(Operation *op, lmk_TaskScope scope, void *out) {
     if (!accept && !pipe && (op->port < (op->kind == TCP_CONNECT) || op->port > 65535 ||
             lmk_io_parse_ip_address(name, (int)op->port, &address))) return UV_EINVAL;
 
-    lm_IO *io = object(rt);
+    lm_IO *io;
+    bool eagerUdp = op->kind == UDP_BIND && op->reusePort;
+#ifdef __APPLE__
+    if ((op->kind == TCP_LISTEN && op->reusePort) || op->sharedUdp) {
+        eagerUdp = false;  // The registry opens or duplicates the socket.
+        ReusableServer *server = lm_new_block(sizeof(*server));
+        io = &server->io;
+        *io = (lm_IO){.owner = rt, .fd = -1};
+    } else
+#endif
+        io = object(rt);
+    io->sharedUdp = op->sharedUdp;
     // Requests are shorter-lived than a connected socket. Retire this
     // separate arena once its handle holds the pin. Closing releases it.
     lmk_Lifetime *resource=lmk_lifetime_new(thread);
+    int status = 0;
     if (pipe) io->base = &lmk_uv_pipe_new(resource, thread, ctx, 0)->base;
-    else if (op->kind == UDP_BIND) io->base = &lmk_udp_new(resource, thread, ctx)->base;
+    else if (op->kind == UDP_BIND)
+        io->base = &lmk_uv_udp_new_ex(resource, thread, ctx,
+            eagerUdp ? address.ss_family : AF_UNSPEC, &status)->base;
     else io->base = &lmk_tcp_new(resource, thread, ctx)->base;
     bool opened=atomic_load(&io->base->open);
     lmk_lifetime_retire(resource);
-    if (!opened) return UV_EIO;
-    int status = 0;
+    if (!opened) return status ? status : UV_EIO;
     if (accept) {
         lmk_UvHandleBase *server = op->object->base;
         if (server->pendingAccept) status = UV_EBUSY;
@@ -329,14 +514,14 @@ static int open_socket(Operation *op, lmk_TaskScope scope, void *out) {
             status = lm_wait_request(request);
             if (!server->pendingAccept && !atomic_load(&server->closing)) uv_unref(server->handle);
         }
-    } else if (listener) {
-        status = pipe ? lmk_uv_pipe_bind((lmk_UvPipe *)io->base, name)
-                      : lmk_uv_tcp_bind((lmk_UvTcp *)io->base, (struct sockaddr *)&address, op->ipv6Only ? UV_TCP_IPV6ONLY : 0);
-        if (!status) status = lmk_uv_listen(io->base, (int)op->backlog);
-        if (!status) uv_unref(io->base->handle);
-    } else if (op->kind == UDP_BIND) {
-        status = lmk_uv_udp_bind((lmk_UvUdp *)io->base, (struct sockaddr *)&address,
-            (op->enabled ? UV_UDP_REUSEADDR : 0) | (op->ipv6Only ? UV_UDP_IPV6ONLY : 0));
+    } else if (listener || op->kind == UDP_BIND) {
+        if (pipe) {
+            status = lmk_uv_pipe_bind((lmk_UvPipe *)io->base, name);
+            if (!status) status = lmk_uv_listen(io->base, (int)op->backlog);
+        } else {
+            status = bind_server(io, (struct sockaddr *)&address, op);
+        }
+        if (!status && listener) uv_unref(io->base->handle);
     } else {
         status = lm_wait_request(pipe
             ? lmk_uv_pipe_connect(scope.lifetime, rt, NULL, ctx, (lmk_UvPipe *)io->base, name)
@@ -344,6 +529,9 @@ static int open_socket(Operation *op, lmk_TaskScope scope, void *out) {
     }
     if (!status && !pipe) status = socket_names(io, !listener && op->kind != UDP_BIND);
     if (status || lm_task_should_cancel()) {
+#ifdef __APPLE__
+        detach_listener(io->shared);
+#endif
         lmk_uv_handle_close(io->base);
         return status;
     }
@@ -416,7 +604,8 @@ static int network(Operation *op, lmk_TaskScope scope, lmk_IoBuffer *buffer, voi
     default: {
         char *name = cstring(scope, op->address);
         if (!name || op->port < 1 || op->port > 65535) return UV_EINVAL;
-        if (op->kind == UDP_CONNECT) return lmk_udp_connect(udp, name, (int)op->port);
+        if (op->kind == UDP_CONNECT)
+            return io->sharedUdp ? UV_ENOTSUP : lmk_udp_connect(udp, name, (int)op->port);
         request = lmk_udp_send(scope, udp, buffer, name, (int)op->port);
     }
     }
@@ -976,7 +1165,7 @@ static lm_Task *schedule(Operation operation, size_t width) {
 }
 
 lm_Task *lm_tcp_listen(lmk_String address, int64_t port, int64_t backlog) {
-    return schedule((Operation){.kind = TCP_LISTEN, .address = address, .port = port, .backlog = backlog}, sizeof(lm_IO *));
+    return lm_tcp_listen_flags(address, port, backlog, false, false);
 }
 
 lm_Task *lm_tcp_accept(lm_IO *const *self) {
@@ -1000,7 +1189,7 @@ lm_Task *lm_stream_shutdown(lm_IO *const *self) {
 }
 
 lm_Task *lm_udp_bind(lmk_String address, int64_t port) {
-    return schedule((Operation){.kind = UDP_BIND, .address = address, .port = port}, sizeof(lm_IO *));
+    return lm_udp_bind_flags(address, port, false, false, false);
 }
 
 lm_Task *lm_udp_connect(lm_IO *const *self, lmk_String address, int64_t port) {
@@ -1410,16 +1599,34 @@ uint64_t lm_space_type(lm_IO *const *self) { return checked(self)->space->f_type
 
 /* Bind flags must be applied before the socket is published. */
 lm_Task *lm_udp_bind_options(lmk_String address, int64_t port, bool reuse, bool ipv6Only) {
-    return schedule(
-        (Operation){
-            .kind = UDP_BIND, .address = address, .port = port, .enabled = reuse, .ipv6Only = ipv6Only},
-        sizeof(lm_IO *));
+    return lm_udp_bind_flags(address, port, reuse, ipv6Only, false);
+}
+
+/* A connected peer would filter inbound traffic for every duplicate.
+ * Keep the same contract on hosts with independent SO_REUSEPORT binds. */
+void lm_udp_disconnect(lm_IO *const *self) {
+    uv_udp_t *udp = (uv_udp_t *)lm_io_handle(self);
+    if (udp) lm_uv_error((*self)->sharedUdp ? UV_ENOTSUP : uv_udp_connect(udp, NULL));
+}
+
+lm_Task *lm_udp_bind_shared(lmk_String address, int64_t port, bool ipv6Only) {
+    return schedule((Operation){.kind = UDP_BIND, .address = address, .port = port,
+        .sharedUdp = true, .ipv6Only = ipv6Only, .reusePort = true}, sizeof(lm_IO *));
+}
+
+lm_Task *lm_udp_bind_flags(lmk_String address, int64_t port, bool reuseAddress,
+                           bool ipv6Only, bool reusePort) {
+    return schedule((Operation){.kind = UDP_BIND, .address = address, .port = port,
+        .enabled = reuseAddress, .ipv6Only = ipv6Only, .reusePort = reusePort}, sizeof(lm_IO *));
 }
 lm_Task *lm_tcp_listen_options(lmk_String address, int64_t port, int64_t backlog, bool ipv6Only) {
-    return schedule(
-        (Operation){
-            .kind = TCP_LISTEN, .address = address, .port = port, .backlog = backlog, .ipv6Only = ipv6Only},
-        sizeof(lm_IO *));
+    return lm_tcp_listen_flags(address, port, backlog, ipv6Only, false);
+}
+
+lm_Task *lm_tcp_listen_flags(lmk_String address, int64_t port, int64_t backlog,
+                             bool ipv6Only, bool reusePort) {
+    return schedule((Operation){.kind = TCP_LISTEN, .address = address, .port = port,
+        .backlog = backlog, .ipv6Only = ipv6Only, .reusePort = reusePort}, sizeof(lm_IO *));
 }
 
 /* A wildcard UDP bind may acquire a concrete local address on connect.

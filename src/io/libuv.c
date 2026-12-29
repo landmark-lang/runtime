@@ -607,10 +607,19 @@ lmk_UvRequest* lmk_uv_tcp_accept(lmk_Lifetime* lifetime, lmk_Runtime* runtime, l
 }
 
 lmk_UvUdp* lmk_uv_udp_new(lmk_Lifetime* lifetime, lmk_Thread* thread, lmk_Context parentContext) {
+    int status;
+    return lmk_uv_udp_new_ex(lifetime, thread, parentContext, AF_UNSPEC, &status);
+}
+
+/* Eager creation for pre-bind UDP options avoids uv_udp_open, which can
+ * implicitly request address reuse even when only port sharing was selected. */
+lmk_UvUdp* lmk_uv_udp_new_ex(lmk_Lifetime* lifetime, lmk_Thread* thread, lmk_Context parentContext,
+                             unsigned family, int *status) {
     lmk_UvUdp* udp = (lmk_UvUdp*)lmk_chunk_alloc(lifetime, sizeof(lmk_UvUdp), lmk_TypeStream);
     memset(udp, 0, sizeof(lmk_UvUdp));
     __lmk_uv_handle_init_base(&udp->base, lifetime, thread, parentContext, (uv_handle_t*)&udp->handle);
-    if (uv_udp_init(thread->eventLoop, &udp->handle) < 0) {
+    *status = uv_udp_init_ex(thread->eventLoop, &udp->handle, family);
+    if (*status < 0) {
         atomic_store_explicit(&udp->base.open, false, memory_order_release);
         __lmk_uv_unpin_context(lifetime, parentContext.staticLifetime, parentContext.localLifetime, parentContext.objectLifetime);
     }

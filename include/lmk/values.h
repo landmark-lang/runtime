@@ -342,7 +342,14 @@ lmk_String lm_pipe_peer(lm_IO *const *self);
 void lm_pipe_permissions(lm_IO *const *self, bool read, bool write);
 int64_t lm_tty_columns(lm_IO *const *self);
 int64_t lm_tty_rows(lm_IO *const *self);
+/* Unconnected workers use sendTo, never mutate a shared socket's peer. */
+lm_Task *lm_udp_bind_shared(lmk_String address, int64_t port, bool ipv6Only);
+lm_Task *lm_udp_bind_flags(lmk_String address, int64_t port, bool reuseAddress,
+                           bool ipv6Only, bool reusePort);
 lm_Task *lm_udp_bind_options(lmk_String address, int64_t port, bool reuse, bool ipv6Only);
+/* Additive entry point. Existing generated programs keep their original arity. */
+lm_Task *lm_tcp_listen_flags(lmk_String address, int64_t port, int64_t backlog,
+                             bool ipv6Only, bool reusePort);
 lm_Task *lm_tcp_listen_options(lmk_String address, int64_t port, int64_t backlog, bool ipv6Only);
 lmk_String lm_udp_local_name(lm_IO *const *self);
 int64_t lm_udp_local_port(lm_IO *const *self);

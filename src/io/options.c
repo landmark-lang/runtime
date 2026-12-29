@@ -84,11 +84,6 @@ int64_t lm_stream_try_write(lm_IO *const *self, lmk_String data) {
     return n;
 }
 
-void lm_udp_disconnect(lm_IO *const *self) {
-    uv_udp_t *udp = (uv_udp_t *)lm_io_handle(self);
-    if (udp)
-        lm_uv_error(uv_udp_connect(udp, NULL));
-}
 int64_t lm_udp_queued(lm_IO *const *self) {
     uv_udp_t *udp = (uv_udp_t *)lm_io_handle(self);
     return udp ? (int64_t)uv_udp_get_send_queue_size(udp) : 0;

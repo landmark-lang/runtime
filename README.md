@@ -445,6 +445,12 @@ The `SIMD lanes and ASCII ranges` test checks all byte operand pairs and short r
 - TTY: `lmk_uv_tty_new`, `lmk_uv_tty_set_mode`, `lmk_uv_tty_reset_mode`
 - Shared stream ops: `lmk_uv_stream_read`, `lmk_uv_stream_write`, `lmk_uv_stream_shutdown`
 
+### TCP and UDP port sharing
+
+`lm_tcp_listen_flags` and `lm_udp_bind_flags` apply port reuse before binding. Existing entry points keep their argument lists and pass false for the added flag. The bridge sets `SO_REUSEPORT_LB` where available or `SO_REUSEPORT` otherwise. Missing support raises `ENOTSUP`. A socket option error reaches the awaiting task. UDP address reuse remains separately selectable.
+
+On Darwin, independent unicast binds can send all traffic to one socket. TCP port sharing and `lm_udp_bind_shared` use a process-local registry of opted-in endpoints keyed by transport, numeric address and actual port. Each loop duplicates a descriptor under the registry lock and opens its own libuv handle. Removal precedes close. The lock covers registration and removal only. Accepts, receives and application traffic run on the owning loop. Shared UDP workers reject peer changes and use explicit destinations. Ordinary UDP binds retain independent socket state.
+
 ### TLS over TCP
 
 `std:net/tls` schedules DNS lookups, TCP operations and task cancellation through the existing Landmark APIs. The optional OpenSSL 3 adapter in `src/io/tls.c` consumes and produces encrypted bytes through memory BIOs. It never owns a descriptor or starts another event loop. Meson includes the adapter when the OpenSSL dependency is available.
