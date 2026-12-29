@@ -4,13 +4,16 @@
 
 /* Forward declaration for the range-ledger helper defined in lifetime.c */
 void __lmk_lifetime_ledger_insert(lmk_Lifetime* lifetime, uintptr_t start, uintptr_t end);
-void __lmk_lifetime_ledger_remove(lmk_Lifetime* lifetime, uintptr_t start, uintptr_t end);
+lmk_Chunk *__lmk_lifetime_ledger_remove(lmk_Lifetime *lifetime, uintptr_t start);
 
 void* lmk_chunk_alloc(lmk_Lifetime* lifetime, size_t size, int type) {
     if (is_undefined(lifetime) || !atomic_load_explicit(&lifetime->alive, memory_order_acquire)) {
         lmk_runtime_panic($mainThread, __lmk_string_new("Cannot allocate memory in an inactive lifetime.", 47, false));
     }
 
+    // The legacy C bootstrap explicitly borrows its parent static arena.
+    // Ordinary arenas may only be allocated from on their creating thread.
+    if (lifetime != __static) lm_require_owner(lifetime);
     if (is_undefined(lifetime->arena)) {
         lifetime->arena = lmk_arena_new(LMK_ARENA_CAPACITY);
         lifetime->arena->owner = lifetime;
@@ -58,20 +61,13 @@ void lmk_chunk_dealloc(lmk_Lifetime* lifetime, void* mem) {
         return;
     }
 
-    // Fetch the first entry in this lifetime that matches this one.
-    lmk_Chunk* chunk = lmk_alloc_getChunk(mem);
-
-    //! If this does not come from the lifetime you want to remove it from...
-    if (!chunk || chunk->lifetime != lifetime || lmk_chunk_data(chunk) != mem) {
+    // Validate and erase in one lookup, before a destructor can re-enter.
+    lmk_Chunk *chunk = __lmk_lifetime_ledger_remove(lifetime, (uintptr_t)mem);
+    if (!chunk) {
         lmk_runtime_panic(lifetime->thread, __lmk_string_new("Unable to remove a reference from a lifetime which does not own it.", 67, false));
         return;
     }
 
-    __lmk_lifetime_ledger_remove(lifetime,
-                                 (uintptr_t)lmk_chunk_data(chunk),
-                                 (uintptr_t)lmk_chunk_data(chunk) + chunk->$size);
-
-    //? While this is fine.
     lifetime->size -= chunk->$size;
     lifetime->length -= 1;
 

@@ -3,6 +3,8 @@
 #endif
 #include <assert.h>
 #include <lmk/values.h>
+#include <string.h>
+#include <stdlib.h>
 
 static void suspended(void *arg, void *result) {
   lm_yield();
@@ -61,9 +63,77 @@ static void check_retired_blocks(lmk_Thread *thread) {
   }
 }
 
+/* Inspection never upgrades an arena, even after growth or while pinned. */
+static void check_native(lmk_Thread *thread) {
+  int64_t created = lm_region_created();
+  lmk_Lifetime *l = lmk_lifetime_new(thread);
+  int64_t capacity = lm_region_capacity(&l);
+  void *data = lmk_chunk_alloc(l, capacity + 1, 71);
+  lmk_lifetime_pin(l);
+  assert(lm_region_bytes(&l) == capacity + 1 && lm_region_objects(&l) == 1);
+  assert(lm_region_owns(&l, data) && lm_region_capacity(&l) > capacity);
+  assert(!lm_region_refs(&l) && !l->region);
+  lmk_lifetime_unpin(l);
+  lmk_lifetime_dealloc(l);
+  assert(lm_region_created() == created && !lm_region_count() && !lm_region_total());
+}
+
+/* A tombstone must reject its exact start and interior without hiding the
+ * next allocation. Cross several segment boundaries in both directions. */
+static void check_holes(void) {
+  lmk_Lifetime *l = lm_region_new();
+  char *items[2048];
+  for (int i = 0; i < 2048; i++) items[i] = lmk_chunk_alloc(l, 19, 71);
+  for (int i = 0; i < 2048; i += 2) lmk_chunk_dealloc(l, items[i]);
+  for (int i = 2047; i >= 0; i--) {
+    assert(!!lmk_lifetime_contains(l, items[i], false) == (i & 1));
+    assert(!!lmk_alloc_resolve_storage(items[i] + 18) == (i & 1));
+    assert(!lmk_lifetime_contains(l, items[i] + 1, false));
+    assert(!lmk_alloc_resolve_storage(items[i] + 19));
+  }
+  assert(lm_region_objects(&l) == 1024);
+  lm_region_release(l);
+}
+
+/* Exercise indexed edges, merging with an indexed owner and references
+ * through aliases of an already merged target. */
+static void check_fanout(void) {
+  lmk_Lifetime *owner = lm_region_new(), *targets[96];
+  for (int i = 0; i < 96; i++) {
+    targets[i] = lm_region_new();
+    lm_region_depend(owner, targets[i]);
+  }
+  for (int i = 95; i >= 0; i--) lm_region_depend(owner, targets[i]);
+  assert(lm_region_dependencies() == 96);
+  lm_region_depend(targets[0], targets[1]);
+  lm_region_depend(targets[1], targets[0]);
+  lm_region_depend(owner, targets[1]);
+  assert(lm_region_dependencies() == 96);
+  assert(lm_region_group_capacity(&targets[0]) == 2 * lm_region_capacity(&targets[0]));
+  lm_region_depend(targets[1], owner);
+  assert(lm_region_dependencies() == 94);
+  lm_region_depend(owner, targets[50]);
+  assert(lm_region_dependencies() == 94);
+  for (int i = 0; i < 96; i++) lm_region_release(targets[i]);
+  assert(lm_region_refs(&owner) == 1 && lm_region_peak() >= lm_region_total());
+  lm_region_release(owner);
+  assert(!lm_region_dependencies() && !lm_region_count() && !lm_region_total());
+}
+
 /* No per-object retain is needed for a cycle within the same arena.
  * A field borrow and a task can each keep its containing arena alive. */
 void lmk_main(lmk_Environment *env) {
+  // The subprocess harness verifies that both wrong teardown paths trap.
+  if (env->argc == 2) {
+    if (!strcmp(env->argv[1], "release-native")) lm_region_release(lmk_lifetime_new(env->thread));
+    if (!strcmp(env->argv[1], "retain-native")) lm_region_retain(lmk_lifetime_new(env->thread));
+    if (!strcmp(env->argv[1], "free-managed")) lmk_lifetime_dealloc(lm_region_new());
+    if (!strcmp(env->argv[1], "retire-managed")) lmk_lifetime_retire(lm_region_new());
+    abort();
+  }
+  check_native(env->thread);
+  check_holes();
+  check_fanout();
   check_index(env->thread);
   check_retired_blocks(env->thread);
   lmk_Lifetime *a = lm_region_new(), *b = lm_region_new();

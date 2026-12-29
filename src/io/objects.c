@@ -1216,6 +1216,15 @@ static int arm_deadline(lmk_Runtime *rt, int64_t deadline, StreamDeadline **out)
     return status;
 }
 
+/* The last pin of a managed arena can run its destructor immediately.
+ * Only native retired handles need a second step to reclaim storage. */
+static void release_handle_pin(lmk_Lifetime *handle) {
+    if (!handle) return;
+    bool retired = handle->retired;
+    lmk_lifetime_unpin(handle);
+    if (retired && lmk_lifetime_canRelease(handle)) lmk_lifetime_dealloc(handle);
+}
+
 /* A serial protocol already has a coroutine and immediately needs the result.
  * Park it directly. Its stack and input/output arenas remain live until the
  * real libuv callback, even on cancellation or expiry. An exclusive write or
@@ -1249,8 +1258,7 @@ static int wait_tcp(lm_IO *io, int kind, lmk_IoBuffer *buffer, int64_t deadline)
     else
         uv_close((uv_handle_t *)&watch->timer, deadline_closed);
     release_scratch(rt, scratch, true);
-    lmk_lifetime_unpin(handle);
-    if (handle->retired && lmk_lifetime_canRelease(handle)) lmk_lifetime_dealloc(handle);
+    release_handle_pin(handle);
     return status;
 }
 
@@ -1319,8 +1327,7 @@ static int run_operation(Operation *op, void *out) {
     lmk_Lifetime *handle=io && !io->closed && io->base ? io->base->lifetime : NULL;
     lmk_lifetime_pin(handle);
     int status = execute(op, scope, out);
-    lmk_lifetime_unpin(handle);
-    if (handle && handle->retired && lmk_lifetime_canRelease(handle)) lmk_lifetime_dealloc(handle);
+    release_handle_pin(handle);
     release_scratch(rt, scratch, reusable);
     return status;
 }

@@ -7,7 +7,7 @@
 #include <stdlib.h>
 
 typedef struct Edge {
-  struct Edge *next;
+  struct Edge *next, *bucketNext;
   lmk_Lifetime *target;
 } Edge;
 
@@ -18,12 +18,16 @@ typedef struct lm_Region {
   size_t refs;
   lmk_Lifetime *first, *last;
   Edge *edges;
+  // Small groups use the linked list alone. A broad fan-out also indexes
+  // singleton targets. Incoming edges let fresh owners skip cycle searches.
+  Edge **buckets;
+  size_t bucketCount, outgoing, incoming;
   struct lm_Region *visited, *parent;
   Edge *cursor;
   bool visiting, reaches, closing;
 } Region;
 
-static _Thread_local size_t active, reserved, peak, created;
+static _Thread_local size_t active, reserved, peak, created, dependencies;
 static void account(size_t capacity) {
   if (capacity > SIZE_MAX - reserved)
     abort();
@@ -32,23 +36,39 @@ static void account(size_t capacity) {
     peak = reserved;
 }
 
+/* Native scratch and handle lifetimes have their own pin/retire protocol.
+ * Inspecting one must never enrol it in the reference-counted graph. */
+void lm_wrong_lifetime_owner(void) {
+  // A native thread may have no Landmark entry point or error arena.
+  fputs("Lifetime belongs to another thread\n", stderr);
+  abort();
+}
+
+static void check_owner(lmk_Lifetime *l) {
+  if (!l) lm_fail("Unassigned Context");
+  lm_require_owner(l);
+}
+
 static Region *region(lmk_Lifetime *l) {
-  if (!l)
-    lm_fail("Unassigned Context");
-  if (!l->region) {
-    Region *r = calloc(1, sizeof(*r));
-    if (!r)
-      abort();
-    r->refs = 1;
-    r->first = r->last = l;
-    l->region = r;
-  }
+  check_owner(l);
+  if (!l->region) lm_fail("Native lifetime is not a Landmark Context");
   return l->region;
+}
+
+/* Only the loop root and lm_region_new create graph nodes. */
+static void attach(lmk_Lifetime *l) {
+  check_owner(l);
+  if (l->region) abort();
+  Region *r = calloc(1, sizeof(*r));
+  if (!r) abort();
+  r->refs = 1;
+  r->first = r->last = l;
+  l->region = r;
 }
 
 lmk_Lifetime *lm_region_new(void) {
   lmk_Lifetime *l = lmk_lifetime_new(__static->thread);
-  region(l);
+  attach(l);
   active++;
   created++;
   account(l->arena->capacity);
@@ -63,23 +83,38 @@ int64_t lm_region_created(void) { return (int64_t)created; }
 int64_t lm_region_count(void) { return (int64_t)active; }
 int64_t lm_region_total(void) { return (int64_t)reserved; }
 int64_t lm_region_bytes(lmk_Lifetime *const *l) {
-  region(*l);
+  check_owner(*l);
   return (*l)->size;
 }
 int64_t lm_region_objects(lmk_Lifetime *const *l) {
-  region(*l);
+  check_owner(*l);
   return (*l)->length;
 }
-int64_t lm_region_refs(lmk_Lifetime *const *l) { return region(*l)->refs; }
+int64_t lm_region_refs(lmk_Lifetime *const *l) {
+  check_owner(*l);
+  return (*l)->region ? (int64_t)(*l)->region->refs : 0;
+}
+int64_t lm_region_peak(void) { return (int64_t)peak; }
+int64_t lm_region_dependencies(void) { return (int64_t)dependencies; }
+
+/* Report the indivisible group retained by one owner, excluding outgoing
+ * edges. A deep graph can share targets, so summing transitive capacities
+ * would overstate retention without a full deduplicating traversal. */
+int64_t lm_region_group_capacity(lmk_Lifetime *const *l) {
+  size_t capacity = 0;
+  for (lmk_Lifetime *p = region(*l)->first; p; p = p->regionNext)
+    capacity += lm_region_capacity(&p);
+  return (int64_t)capacity;
+}
 int64_t lm_region_capacity(lmk_Lifetime *const *l) {
-  region(*l);
+  check_owner(*l);
   size_t total = 0;
   for (lmk_Arena *p = (*l)->arena; p; p = p->next)
     total += p->capacity;
   return (int64_t)total;
 }
 bool lm_region_owns(lmk_Lifetime *const *l, void *ptr) {
-  region(*l);
+  check_owner(*l);
   return ptr && lmk_lifetime_resolve_chunk(*l, ptr, true) != NULL;
 }
 
@@ -129,10 +164,65 @@ static bool path(Region *target, Region *owner, Region **seen) {
   return target->reaches;
 }
 
+/* A lifetime address is stable until the edge is released. Only singleton
+ * groups can use it as a canonical key. After a cycle merge, compare the
+ * current group identities on the list to cover all previous aliases. */
+static size_t edge_slot(Region *r, lmk_Lifetime *target) {
+  uintptr_t key = (uintptr_t)target >> 6;
+  return (key ^ (key >> 13)) & (r->bucketCount - 1);
+}
+
+static bool depends_on(Region *r, Region *target) {
+  if (r->buckets && target->first == target->last) {
+    for (Edge *e = r->buckets[edge_slot(r, target->first)]; e; e = e->bucketNext)
+      if (e->target == target->first) return true;
+  } else {
+    for (Edge *e = r->edges; e; e = e->next)
+      if (e->target->region == target) return true;
+  }
+  return false;
+}
+
+static void index_edge(Region *r, Edge *e) {
+  size_t slot = edge_slot(r, e->target);
+  e->bucketNext = r->buckets[slot];
+  r->buckets[slot] = e;
+}
+
+/* Build on demand and resize geometrically. Merges invalidate the index
+ * once and the next broad insertion rebuilds it from surviving edges. */
+static void add_edge(Region *r, Region *target, Edge *edge) {
+  edge->next = r->edges;
+  r->edges = edge;
+  r->outgoing++;
+  target->incoming++;
+  dependencies++;
+  if (r->outgoing >= 16 && r->outgoing > r->bucketCount) {
+    size_t size = 32;
+    while (size < r->outgoing) {
+      if (size > SIZE_MAX / 2) abort();
+      size *= 2;
+    }
+    free(r->buckets);
+    r->buckets = calloc(size, sizeof(*r->buckets));
+    if (!r->buckets) abort();
+    r->bucketCount = size;
+    for (Edge *e = r->edges; e; e = e->next) index_edge(r, e);
+  } else if (r->buckets) {
+    index_edge(r, edge);
+  }
+}
+
 static void join(Region *owner, Region *other) {
   if (owner->refs > SIZE_MAX - other->refs)
     abort();
   owner->refs += other->refs;
+  owner->incoming += other->incoming;
+  owner->outgoing += other->outgoing;
+  free(owner->buckets);
+  owner->buckets = NULL;
+  owner->bucketCount = 0;
+  free(other->buckets);
   owner->last->regionNext = other->first;
   owner->last = other->last;
   for (lmk_Lifetime *l = other->first; l; l = l->regionNext)
@@ -147,18 +237,16 @@ static void join(Region *owner, Region *other) {
 }
 
 void lm_region_depend(lmk_Lifetime *owner, lmk_Lifetime *target) {
-  if (!target || owner == target || target == __static || !target->region)
+  if (!target || owner == target || target == __static)
     return;
-  Region *r = region(owner), *t = target->region;
+  Region *r = region(owner), *t = region(target);
   if (r == t || r->closing)
     return;
   if (t->closing)
     lm_fail("Cannot escape a closing lifetime");
-  for (Edge *e = r->edges; e; e = e->next)
-    if (e->target->region == t)
-      return;
+  if (depends_on(r, t)) return;
   Region *seen = NULL;
-  bool cycle = path(t, r, &seen);
+  bool cycle = r->incoming && t->edges && path(t, r, &seen);
   while (seen) {
     Region *item = seen;
     seen = item->visited;
@@ -174,6 +262,9 @@ void lm_region_depend(lmk_Lifetime *owner, lmk_Lifetime *target) {
       if (e->target->region == r) {
         *slot = e->next;
         r->refs--;
+        r->incoming--;
+        r->outgoing--;
+        dependencies--;
         free(e);
       } else
         slot = &e->next;
@@ -183,9 +274,10 @@ void lm_region_depend(lmk_Lifetime *owner, lmk_Lifetime *target) {
   Edge *e = malloc(sizeof(*e));
   if (!e)
     abort();
-  lm_region_retain(target);
-  *e = (Edge){r->edges, target};
-  r->edges = e;
+  if (t->refs == SIZE_MAX) abort();
+  t->refs++;
+  e->target = target;
+  add_edge(r, t, e);
 }
 
 void lm_region_hold(lmk_Lifetime *owner, const void *ptr) {
@@ -232,6 +324,8 @@ static void finish(Region *pending) {
       Region *target = e->target->region;
       if (!target || !target->refs)
         abort();
+      target->incoming--;
+      dependencies--;
       if (--target->refs == 0) {
         target->closing = true;
         target->visited = pending;
@@ -239,6 +333,7 @@ static void finish(Region *pending) {
       }
       free(e);
     }
+    free(r->buckets);
     free(r);
   }
 }
@@ -246,8 +341,8 @@ static void finish(Region *pending) {
 void lm_region_release(lmk_Lifetime *l) {
   if (!l || l == __static)
     return;
-  Region *r = l->region;
-  if (!r || !r->refs)
+  Region *r = region(l);
+  if (!r->refs)
     abort();
   if (--r->refs == 0)
     finish(r);
@@ -256,7 +351,7 @@ void lm_region_leave(lmk_Lifetime **slot) {
   (*slot)->declarationFrame = NULL;
   lm_region_release(*slot);
 }
-void lm_region_start(void) { region(__static); }
+void lm_region_start(void) { attach(__static); }
 void lm_region_shutdown(void) {
   if (__static->region)
     finish(__static->region);
@@ -312,7 +407,7 @@ static lmk_Lifetime *destination(lm_Frame *f) {
 }
 /* A zero field in an aggregate is not a request for implicit placement. */
 lmk_Lifetime *lm_context(lmk_Lifetime *l) {
-  if (!l || !l->region || l->region->closing)
+  if (!l || region(l)->closing)
     lm_fail("Unassigned or closing Context");
   return l;
 }

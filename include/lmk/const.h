@@ -358,6 +358,11 @@ typedef struct __lmk_Arena {
     uint8_t* data;
     /* Standalone native arenas have no owner and are never indexed. */
     struct __lmk_Lifetime *owner;
+    /* Intrusive links for the owning thread's address index. firstRange
+     * starts this segment's sorted slice of the lifetime's allocation log. */
+    struct __lmk_Arena *branch[2];
+    int height;
+    size_t firstRange;
 } lmk_Arena;
 
 /**
@@ -520,11 +525,10 @@ typedef struct __lmk_Lifetime {
     /**
      * Per-lifetime chunk range ledger for fast hierarchical pointer validation.
      *
-     * rangeStarts[i] and rangeEnds[i] define the half-open address interval [start, end) of the
-     * i-th allocated chunk (user-data region).  The array is kept in strictly ascending order of
-     * rangeStarts so that a binary search can answer "does this lifetime own this pointer?" in
-     * O(log N) time.  Both arrays are allocated with plain malloc/realloc so they are always
-     * separate from the arena they describe, preventing circular dependency.
+     * Payload intervals append in allocation order and are sorted within
+     * each segment. Removed chunks keep an empty interval. rangeCount counts
+     * log entries, while length counts live chunks. Both arrays live outside
+     * the storage they validate.
      */
     uintptr_t* rangeStarts;
     uintptr_t* rangeEnds;
@@ -810,15 +814,18 @@ typedef struct LMK_CACHE_ALIGNED __lmk_RuntimeSchedulerState {
     size_t executionBudget;
     size_t executionBudgetUsed;
     atomic_size_t localSize;
-    lmk_TaskNode* localHead;
-    lmk_TaskNode* localTail;
+    lmk_Task* localHead;
+    lmk_Task* localTail;
     lmk_Task* currentTask;
     ucontext_t schedulerContext;
     void* sanitizerStack;
     const void* schedulerBottom;
     size_t schedulerSize;
     size_t pendingResults;
-    atomic_size_t runnableCount;
+    /* A dispatch turn ends on either work count or elapsed monotonic time.
+     * Stack accounting includes guard pages and idle cached mappings. */
+    uint64_t turnStart, timeSlices;
+    size_t stackSize, stackMappings, stackBytes, parked;
 } lmk_RuntimeSchedulerState;
 
 typedef struct LMK_CACHE_ALIGNED __lmk_Runtime {
@@ -1024,7 +1031,9 @@ void __lmk_chunk_dealloc(void* address);
 lmk_String* __lmk_string_new(const char* data, size_t length, uint8_t growable);
 void __lmk_string_destroy(lmk_String* string);
 
-// For managing memory and lifetimes.
+/* Native lifetime trees use explicit deallocation or retirement. They
+ * cannot adopt a managed Context. A managed pin also retains the region,
+ * and its final unpin can destroy the lifetime before returning. */
 lmk_Lifetime* lmk_lifetime_new(lmk_Thread* thread);
 lmk_Lifetime* lmk_lifetime_newClass(lmk_Thread* thread, lmk_LifetimeClass klass, lmk_Lifetime* parent);
 lmk_Arena* lmk_arena_new(size_t capacity);
@@ -1066,7 +1075,7 @@ lmk_Lifetime* lmk_lifetime_common_ancestor(lmk_Lifetime* a, lmk_Lifetime* b);
  * @since 0.0.2
  * @brief Test whether a specific lifetime directly owns the given pointer.
  *
- * Performs a O(log N) binary-search over the per-lifetime range ledger to check whether
+ * Looks up the owning segment and searches its sorted intervals to check whether
  * @p ptr is the start address of a valid chunk allocated inside @p lifetime.
  * If @p allowSubChunk is non-zero the check is relaxed: a pointer that falls anywhere
  * within an existing chunk's user-data region also passes.
@@ -1231,6 +1240,9 @@ lmk_Thread* lmk_thread_at(size_t index);
 // Runtime scheduler and task APIs.
 int lmk_runtime_init(lmk_Runtime* runtime, uv_loop_t* loop, size_t budget);
 void lmk_runtime_shutdown(lmk_Runtime* runtime);
+/* Enqueue a previously detached task exactly once. A foreign producer
+ * must keep the destination loop alive until it observes the notification.
+ * A continuation or task with lifetime pins must wake on its original loop. */
 void lmk_runtime_enqueue(lmk_Runtime* runtime, lmk_Task* task);
 lmk_Task* lmk_task_spawn(lmk_Runtime* runtime, lmk_TaskCallback callback, void* data, lmk_Lifetime* localLifetime, lmk_Lifetime* objectLifetime);
 /* Stackful tasks retain their current call chain across yield and park. */

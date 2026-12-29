@@ -39,20 +39,44 @@ typedef struct __lmk_CompleterTaskData {
 
 typedef struct __lmk_GlobalTaskQueue {
     uv_mutex_t lock;
-    lmk_TaskNode* head;
-    lmk_TaskNode* tail;
-    atomic_uchar ready;
+    lmk_Task* head;
+    lmk_Task* tail;
+    atomic_size_t count;
 } lmk_GlobalTaskQueue;
 
 static lmk_TaskPoolBlock* $taskPoolBlocks = null;
 static lmk_Task* $taskPoolFree = null;
 static size_t $taskPoolBlockSize = 1024;
 static uv_mutex_t $taskPoolLock;
-static atomic_uchar $taskPoolLockReady = false;
+static uv_once_t taskPoolOnce = UV_ONCE_INIT;
 static lmk_GlobalTaskQueue $globalQueue = {0};
 static __thread lmk_Runtime* $coopRuntime = null;
 static __thread lmk_Task* $coopTask = null;
-static const size_t $taskStackSize = (256 * 1024);
+/* Preserve the default recursion budget. A smaller mapping is opt-in for
+ * shallow, high-concurrency workloads. Read once per loop under the same
+ * environment lock used by Landmark setters. Both guard pages remain. */
+static size_t configured_stack_size(void) {
+    size_t kib = 256;
+    lm_environment_lock();
+    const char *s = getenv("LMK_TASK_STACK_KB");
+    if (s && *s) {
+        size_t value = 0;
+        while (*s >= '0' && *s <= '9' && value <= 8192)
+            value = value * 10 + (size_t)(*s++ - '0');
+        if (!*s && value >= 64 && value <= 8192) kib = value;
+    }
+    lm_environment_unlock();
+    long page = sysconf(_SC_PAGESIZE);
+    if (page <= 0) abort();
+    return ((kib * 1024 + page - 1) / page) * page;
+}
+
+/* Bound time spent between libuv polls as well as the dispatch count.
+ * Blocking native calls still have to return before this can take effect. */
+static bool turn_elapsed(lmk_Runtime *rt) {
+    return uv_hrtime() - rt->schedulerState.turnStart >= 1000000;
+}
+
 /* At most 32 MiB per loop. A timed operation can park multiple tasks, so
  * reserve room for concurrent operations. Excess stacks are unmapped. */
 static const size_t maxIdleCoroutines = 128;
@@ -73,28 +97,23 @@ static void __lmk_runtime_handle_unhandled_error(lmk_Runtime* runtime, lmk_Task*
     }
 }
 
+/* Publish the lock only after initialization completes. Like the global
+ * queue lock it outlives any individual pool of scheduler records. */
+static void init_pool_lock(void) {
+    if (uv_mutex_init(&$taskPoolLock)) abort();
+}
+
 static void __lmk_task_pool_ensure_lock(void) {
-    uint8_t expected = false;
-    if (atomic_compare_exchange_strong_explicit(
-            &$taskPoolLockReady,
-            &expected,
-            true,
-            memory_order_acq_rel,
-            memory_order_relaxed)) {
-        uv_mutex_init(&$taskPoolLock);
-    }
+    uv_once(&taskPoolOnce, init_pool_lock);
+}
+
+static uv_once_t globalQueueOnce = UV_ONCE_INIT;
+static void init_global_queue(void) {
+    if (uv_mutex_init(&$globalQueue.lock)) abort();
 }
 
 static void __lmk_global_queue_ensure(void) {
-    uint8_t expected = false;
-    if (atomic_compare_exchange_strong_explicit(
-            &$globalQueue.ready,
-            &expected,
-            true,
-            memory_order_acq_rel,
-            memory_order_relaxed)) {
-        uv_mutex_init(&$globalQueue.lock);
-    }
+    uv_once(&globalQueueOnce, init_global_queue);
 }
 
 #ifdef LMK_RUNTIME_BENCH
@@ -159,67 +178,24 @@ static uint8_t __lmk_mul_overflow_size(size_t left, size_t right, size_t* out) {
     return false;
 }
 
-static lmk_TaskNode* __lmk_task_node_new(lmk_Task* task) {
-    lmk_TaskNode* node = lmk_libc_malloc(sizeof(lmk_TaskNode));
-    node->next = null;
-    node->prev = null;
-    node->task = task;
-    return node;
+/* A runnable task has exactly one queue entry. Reuse its scheduler links
+ * under the queue lock, independent of waiter and producer lists. Popping
+ * detaches both links before dispatch, stealing or recycling the record. */
+static void __lmk_task_queue_push_tail(lmk_Task **head, lmk_Task **tail, lmk_Task *task) {
+    task->next = NULL;
+    task->prev = *tail;
+    if (*tail) (*tail)->next = task;
+    else *head = task;
+    *tail = task;
 }
 
-static void __lmk_task_node_free(lmk_TaskNode* node) {
-    if (is_undefined(node)) {
-        return;
-    }
-    lmk_libc_free(node);
-}
-
-static void __lmk_task_queue_push_tail(lmk_TaskNode** head, lmk_TaskNode** tail, lmk_Task* task) {
-    lmk_TaskNode* node = __lmk_task_node_new(task);
-    node->prev = *tail;
-    if (is_undefined(*tail)) {
-        *head = node;
-        *tail = node;
-        return;
-    }
-
-    (*tail)->next = node;
-    *tail = node;
-}
-
-static lmk_Task* __lmk_task_queue_pop_head(lmk_TaskNode** head, lmk_TaskNode** tail) {
-    lmk_TaskNode* node = *head;
-    if (is_undefined(node)) {
-        return null;
-    }
-
-    *head = node->next;
-    if (is_not_undefined(*head)) {
-        (*head)->prev = null;
-    } else {
-        *tail = null;
-    }
-
-    lmk_Task* task = node->task;
-    __lmk_task_node_free(node);
-    return task;
-}
-
-static lmk_Task* __lmk_task_queue_pop_tail(lmk_TaskNode** head, lmk_TaskNode** tail) {
-    lmk_TaskNode* node = *tail;
-    if (is_undefined(node)) {
-        return null;
-    }
-
-    *tail = node->prev;
-    if (is_not_undefined(*tail)) {
-        (*tail)->next = null;
-    } else {
-        *head = null;
-    }
-
-    lmk_Task* task = node->task;
-    __lmk_task_node_free(node);
+static lmk_Task *pop_task(lmk_Task **head, lmk_Task **tail, lmk_Task *task) {
+    if (!task) return NULL;
+    if (task->prev) task->prev->next = task->next;
+    else *head = task->next;
+    if (task->next) task->next->prev = task->prev;
+    else *tail = task->prev;
+    task->next = task->prev = NULL;
     return task;
 }
 
@@ -232,7 +208,8 @@ static void __lmk_runtime_local_push(lmk_Runtime* runtime, lmk_Task* task) {
 
 static lmk_Task* __lmk_runtime_local_pop(lmk_Runtime* runtime) {
     uv_mutex_lock(&runtime->schedulerState.localLock);
-    lmk_Task* task = __lmk_task_queue_pop_head(&runtime->schedulerState.localHead, &runtime->schedulerState.localTail);
+    lmk_Task* task = pop_task(&runtime->schedulerState.localHead, &runtime->schedulerState.localTail,
+                              runtime->schedulerState.localHead);
     if (is_not_undefined(task)) {
         atomic_fetch_sub_explicit(&runtime->schedulerState.localSize, 1, memory_order_release);
     }
@@ -240,12 +217,19 @@ static lmk_Task* __lmk_runtime_local_pop(lmk_Runtime* runtime) {
     return task;
 }
 
+/* An initialized context, a saved mapping or a retained lifetime binds
+ * even a native state machine to its submitting event loop. */
+static bool movable(lmk_Task *task) {
+    return !task->resumable && !task->contextInitialized && !task->contextFastPath && !task->stack &&
+           !task->localLifetime && !task->objectLifetime;
+}
+
 static lmk_Task* __lmk_runtime_local_steal(lmk_Runtime* runtime) {
     uv_mutex_lock(&runtime->schedulerState.localLock);
     /* A saved C stack contains thread-local scheduler and libuv state. */
-    lmk_TaskNode* tail = runtime->schedulerState.localTail;
-    lmk_Task* task = tail && !tail->task->resumable && !tail->task->contextInitialized
-        ? __lmk_task_queue_pop_tail(&runtime->schedulerState.localHead, &runtime->schedulerState.localTail)
+    lmk_Task* tail = runtime->schedulerState.localTail;
+    lmk_Task* task = tail && movable(tail)
+        ? pop_task(&runtime->schedulerState.localHead, &runtime->schedulerState.localTail, tail)
         : null;
     if (is_not_undefined(task)) {
         atomic_fetch_sub_explicit(&runtime->schedulerState.localSize, 1, memory_order_release);
@@ -258,39 +242,29 @@ static void __lmk_runtime_global_push(lmk_Task* task) {
     __lmk_global_queue_ensure();
     uv_mutex_lock(&$globalQueue.lock);
     __lmk_task_queue_push_tail(&$globalQueue.head, &$globalQueue.tail, task);
+    atomic_fetch_add_explicit(&$globalQueue.count, 1, memory_order_release);
     uv_mutex_unlock(&$globalQueue.lock);
 }
 
 static lmk_Task* __lmk_runtime_global_pop(void) {
     __lmk_global_queue_ensure();
     uv_mutex_lock(&$globalQueue.lock);
-    lmk_Task* task = __lmk_task_queue_pop_head(&$globalQueue.head, &$globalQueue.tail);
+    lmk_Task* task = pop_task(&$globalQueue.head, &$globalQueue.tail, $globalQueue.head);
+    if (task) atomic_fetch_sub_explicit(&$globalQueue.count, 1, memory_order_release);
     uv_mutex_unlock(&$globalQueue.lock);
     return task;
 }
 
-static void __lmk_runtime_activate_scheduler(lmk_Runtime* runtime) {
-    if (is_undefined(runtime)) {
-        return;
-    }
+static void __lmk_runtime_scheduler_tick(uv_idle_t *handle);
 
-    atomic_store_explicit(&runtime->schedulerState.schedulerActive, true, memory_order_release);
-    if (is_not_undefined(runtime->owner) &&
-        atomic_load_explicit(&runtime->owner->active, memory_order_acquire)) {
-        /*
-         * Queue Wake Lock: reference the wake handle so uv_run stays alive
-         * while there are pending continuations in the local task queue.
-         * Without this, uv_run may exit between the moment an I/O handle
-         * closes (e.g. stdin after a read) and the moment the idle scheduler
-         * runs the queued continuation — the event loop sees zero active
-         * referenced handles and terminates prematurely.
-         *
-         * The matching uv_unref calls in __lmk_runtime_scheduler_tick (queue
-         * drain) and __lmk_runtime_on_wake (spurious wake) release the lock
-         * once there is no more pending computational work.
-         */
-        uv_ref((uv_handle_t*)&runtime->wake);
-        uv_async_send(&runtime->wake);
+/* Only the owning loop starts or stops its referenced idle handle. Incoming
+ * work from other threads uses uv_async_send, the thread-safe notification.
+ * A running scheduler already has a dispatch turn, so local yields need no
+ * extra async notification. */
+static void __lmk_runtime_activate_scheduler(lmk_Runtime *runtime) {
+    if (!atomic_load_explicit(&runtime->schedulerState.schedulerActive, memory_order_relaxed)) {
+        if (uv_idle_start(&runtime->scheduler, __lmk_runtime_scheduler_tick)) abort();
+        atomic_store_explicit(&runtime->schedulerState.schedulerActive, true, memory_order_release);
     }
 }
 
@@ -303,7 +277,7 @@ static void __lmk_runtime_broadcast_global_work(void) {
             continue;
         }
 
-        __lmk_runtime_activate_scheduler(thread->runtime);
+        if (!thread->runtime->isolated) uv_async_send(&thread->runtime->wake);
     }
 }
 
@@ -377,7 +351,8 @@ static void __lmk_task_pool_expand(void) {
  * or arena reference into the next callback. */
 static void recycle_coroutine(lmk_Runtime *runtime, lmk_Task *task) {
     if (!task->resumable || task->contextInitialized || !task->stackMapping ||
-        runtime->idleCoroutineCount >= maxIdleCoroutines) {
+        runtime->idleCoroutineCount >= maxIdleCoroutines ||
+        runtime->idleCoroutineCount >= (32u * 1024 * 1024) / task->stackSize) {
         lmk_task_release(task);
         return;
     }
@@ -387,6 +362,7 @@ static void recycle_coroutine(lmk_Runtime *runtime, lmk_Task *task) {
            offsetof(lmk_Task, stackSize) - offsetof(lmk_Task, resumable));
     memset(record + offsetof(lmk_Task, prevWaiter), 0,
            sizeof(*task) - offsetof(lmk_Task, prevWaiter));
+    task->runtime = runtime; // the loop accounts for this mapping until unmap
     task->next = runtime->idleCoroutines;
     runtime->idleCoroutines = task;
     runtime->idleCoroutineCount++;
@@ -448,19 +424,20 @@ static void __lmk_runtime_prepare_task_context(lmk_Runtime* runtime, lmk_Task* t
         return;
     }
 
-    task->stackSize = $taskStackSize;
     if (!task->stack) {
+        task->stackSize = runtime->schedulerState.stackSize;
         // A coroutine grows within its own mapping. Inaccessible guard pages
         // prevent stack overflow from corrupting a neighbouring allocation.
         long pageSize = sysconf(_SC_PAGESIZE);
         if (pageSize <= 0) abort();
         size_t page=(size_t)pageSize;
-        task->stackSize=((task->stackSize + page-1)/page)*page;
         task->stackMappingSize=task->stackSize+2*page;
         task->stackMapping=mmap(NULL,task->stackMappingSize,PROT_NONE,MAP_PRIVATE|MAP_ANON,-1,0);
         if (task->stackMapping==MAP_FAILED) abort();
         task->stack=(uint8_t*)task->stackMapping+page;
         if (mprotect(task->stack,task->stackSize,PROT_READ|PROT_WRITE)) abort();
+        runtime->schedulerState.stackMappings++;
+        runtime->schedulerState.stackBytes += task->stackMappingSize;
     }
     if (getcontext(&task->context) < 0) abort();
     task->context.uc_link = &runtime->schedulerState.schedulerContext;
@@ -526,6 +503,7 @@ static void* __lmk_runtime_invoke_offload_worker(lmk_OffloadRequest* work) {
 static void __lmk_runtime_scheduler_tick(uv_idle_t* handle) {
     lmk_Runtime* runtime = (lmk_Runtime*)handle->data;
     runtime->schedulerState.executionBudgetUsed = 0;
+    runtime->schedulerState.turnStart = uv_hrtime();
 
     while (likely(runtime->schedulerState.executionBudgetUsed < runtime->schedulerState.executionBudget)) {
         lmk_Task* task = null;
@@ -545,14 +523,16 @@ static void __lmk_runtime_scheduler_tick(uv_idle_t* handle) {
         }
 
         LMK_BENCH_INC($runtimeBench.dequeueCount);
-        atomic_fetch_sub_explicit(&runtime->schedulerState.runnableCount, 1, memory_order_release);
+        // The source queue charged this pop under its own lock, including
+        // a successful steal. The receiving loop never decrements its local
+        // count for work taken from a different queue.
 
         task->runtime = runtime;
         task->state = lmk_TaskRunning;
         runtime->schedulerState.currentTask = task;
         runtime->schedulerState.executionBudgetUsed += 1;
 
-        size_t queueDepth = atomic_load_explicit(&runtime->schedulerState.runnableCount, memory_order_acquire) + 1;
+        size_t queueDepth = lmk_runtime_task_load(runtime) + 1;
         if (queueDepth == 1 && !task->resumable && !task->contextInitialized) {
             __lmk_runtime_run_task_fast(task);
         } else {
@@ -562,35 +542,23 @@ static void __lmk_runtime_scheduler_tick(uv_idle_t* handle) {
         if (!__lmk_runtime_on_task_post_execute(runtime, task)) {
             return;
         }
+        // Requeued CPU work stays FIFO. Let the provider dispatch timers and
+        // readiness callbacks before running another turn of the queue.
+        if (turn_elapsed(runtime)) {
+            runtime->schedulerState.timeSlices++;
+            break;
+        }
     }
 
-    uint8_t localEmpty = atomic_load_explicit(&runtime->schedulerState.runnableCount, memory_order_acquire) == 0;
-    if (localEmpty) {
+    if (!lmk_runtime_task_load(runtime)) {
         atomic_store_explicit(&runtime->schedulerState.schedulerActive, false, memory_order_release);
         uv_idle_stop(&runtime->scheduler);
-        /* Queue Wake Lock: release the reference acquired in
-         * __lmk_runtime_activate_scheduler now that the local task queue is
-         * empty.  This allows uv_run to exit naturally once all I/O handles
-         * are also done. */
-        uv_unref((uv_handle_t*)&runtime->wake);
-        return;
     }
-
-    atomic_store_explicit(&runtime->schedulerState.schedulerActive, true, memory_order_release);
 }
 
-static void __lmk_runtime_on_wake(uv_async_t* asyncHandle) {
-    lmk_Runtime* runtime = asyncHandle->data;
-
-    if (atomic_load_explicit(&runtime->schedulerState.schedulerActive, memory_order_acquire)) {
-        uv_idle_start(&runtime->scheduler, __lmk_runtime_scheduler_tick);
-    } else {
-        /* Queue Wake Lock: release the reference acquired in
-         * __lmk_runtime_activate_scheduler when there is nothing left to
-         * schedule (e.g. the queue was already drained before this wake
-         * callback fired). */
-        uv_unref((uv_handle_t*)&runtime->wake);
-    }
+static void __lmk_runtime_on_wake(uv_async_t *handle) {
+    lmk_Runtime *runtime = handle->data;
+    if (lmk_runtime_task_load(runtime)) __lmk_runtime_activate_scheduler(runtime);
 }
 
 static void __lmk_runtime_execute_work(uv_work_t* req) {
@@ -655,8 +623,6 @@ void lmk_task_pool_deinit(void) {
     $taskPoolBlocks = null;
     $taskPoolFree = null;
     uv_mutex_unlock(&$taskPoolLock);
-    uv_mutex_destroy(&$taskPoolLock);
-    atomic_store_explicit(&$taskPoolLockReady, false, memory_order_release);
 }
 
 lmk_Task* lmk_task_alloc(void) {
@@ -684,7 +650,11 @@ void lmk_task_release(lmk_Task* task) {
 
     __lmk_task_pool_ensure_lock();
     if (is_not_undefined(task->stack)) {
-        if (task->stackMapping) munmap(task->stackMapping, task->stackMappingSize);
+        if (task->stackMapping) {
+            task->runtime->schedulerState.stackMappings--;
+            task->runtime->schedulerState.stackBytes -= task->stackMappingSize;
+            munmap(task->stackMapping, task->stackMappingSize);
+        }
         else lmk_libc_free(task->stack);
         task->stack = null;
     }
@@ -701,7 +671,7 @@ int lmk_runtime_init(lmk_Runtime* runtime, uv_loop_t* loop, size_t budget) {
     runtime->schedulerState.executionBudget = budget == 0 ? 256 : budget;
     atomic_init(&runtime->schedulerState.schedulerActive, false);
     atomic_init(&runtime->schedulerState.localSize, 0);
-    atomic_init(&runtime->schedulerState.runnableCount, 0);
+    runtime->schedulerState.stackSize = configured_stack_size();
     runtime->schedulerState.currentTask = null;
     int status = uv_mutex_init(&runtime->schedulerState.localLock);
     if (status) return status;
@@ -753,21 +723,23 @@ void lmk_runtime_enqueue(lmk_Runtime* runtime, lmk_Task* task) {
         return;
     }
 
+    if (task->runtime && task->runtime != runtime && !movable(task))
+        lm_fail("Cannot migrate an owner-bound task");
     task->next = null;
     task->prev = null;
     task->runtime = runtime;
     task->state = lmk_TaskCompleted;
 
     LMK_BENCH_BEGIN(enqueueStart);
-    if (is_not_undefined(runtime->owner) &&
-        !__lmk_runtime_on_owner_thread(runtime)) {
+    bool foreign = runtime->owner && !__lmk_runtime_on_owner_thread(runtime);
+    if (foreign && !runtime->isolated && movable(task)) {
         __lmk_runtime_global_push(task);
         __lmk_runtime_broadcast_global_work();
     } else {
         __lmk_runtime_local_push(runtime, task);
-        __lmk_runtime_activate_scheduler(runtime);
+        if (foreign) uv_async_send(&runtime->wake);
+        else __lmk_runtime_activate_scheduler(runtime);
     }
-    atomic_fetch_add_explicit(&runtime->schedulerState.runnableCount, 1, memory_order_release);
     LMK_BENCH_END($runtimeBench.enqueueNs, enqueueStart);
     LMK_BENCH_INC($runtimeBench.enqueueCount);
 }
@@ -775,6 +747,12 @@ void lmk_runtime_enqueue(lmk_Runtime* runtime, lmk_Task* task) {
 static lmk_Task* __lmk_spawn(lmk_Runtime* runtime, lmk_TaskCallback callback, void* data,
                              lmk_Lifetime* localLifetime, lmk_Lifetime* objectLifetime, bool resumable) {
     LMK_BENCH_BEGIN(spawnStart);
+    // Managed pins are acquired and released on the same loop. Reject a
+    // foreign submission before taking a reference that it cannot release.
+    if ((localLifetime || objectLifetime) && runtime->owner &&
+        !__lmk_runtime_on_owner_thread(runtime) &&
+        ((localLifetime && localLifetime->region) || (objectLifetime && objectLifetime->region)))
+        lm_wrong_lifetime_owner();
     lmk_Task *task;
     // Only lmk_task_spawn_resumable checks and guarantees owner-loop access.
     if (resumable && runtime->idleCoroutines) {
@@ -817,7 +795,9 @@ lmk_Task* lmk_task_spawn_resumable(lmk_Runtime* rt, lmk_TaskCallback cb, void* d
 void lmk_task_park(void) {
     if (!$coopTask || !$coopTask->resumable) lm_fail("No resumable task to park");
     $coopTask->state = lmk_TaskBlocked;
+    $coopRuntime->schedulerState.parked++;
     __lmk_switch_to_scheduler($coopTask, false);
+    $coopRuntime->schedulerState.parked--;
 }
 
 lmk_Task* lmk_task_current(void) {
@@ -896,7 +876,8 @@ void lmk_task_yield(void) {
         $coopTask->executionBudget -= 1;
     }
 
-    if ($coopTask->executionBudget > 0) {
+    if ($coopTask->executionBudget > 0 &&
+        (($coopTask->executionBudget & 15) || !turn_elapsed($coopRuntime))) {
         return;
     }
 
@@ -1067,7 +1048,9 @@ size_t lmk_runtime_task_load(lmk_Runtime* runtime) {
         return 0;
     }
 
-    return atomic_load_explicit(&runtime->schedulerState.runnableCount, memory_order_acquire);
+    size_t local = atomic_load_explicit(&runtime->schedulerState.localSize, memory_order_acquire);
+    return local + (runtime->isolated || !runtime->owner ? 0 :
+        atomic_load_explicit(&$globalQueue.count, memory_order_acquire));
 }
 
 /* Check before a generated function recurses again. Guard pages also catch

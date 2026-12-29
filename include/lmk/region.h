@@ -15,6 +15,14 @@ typedef struct lm_Frame {
   size_t extent;
 } lm_Frame;
 
+/* A ledger is private to its creating thread, even when native code passes
+ * an opaque handle to a worker. Inspect identity before mutable metadata. */
+void lm_wrong_lifetime_owner(void);
+static inline void lm_require_owner(const lmk_Lifetime *l) {
+  uv_thread_t caller = uv_thread_self();
+  if (!uv_thread_equal(&caller, &l->ledgerOwner)) lm_wrong_lifetime_owner();
+}
+
 void lm_stack_probe(void);
 void lm_frame_enter(lm_Frame *, const void *receiver,
                     lmk_Lifetime *destination);
@@ -25,6 +33,9 @@ lmk_Lifetime *lm_object(void);
 lmk_Lifetime *lm_destination(void);
 lmk_Lifetime *lm_caller(void);
 lmk_Lifetime *lm_region_of(const void *);
+/* Graph operations belong to the creating thread. Pair lm_region_new with
+ * lm_region_release. Raw lmk_lifetime_new objects support read-only size
+ * queries and report zero graph references. Use native pin/retire for them. */
 lmk_Lifetime *lm_region_new(void);
 lmk_Lifetime *lm_named_region(void);
 void lm_return_hold(const void *);
@@ -48,6 +59,9 @@ int64_t lm_region_objects(lmk_Lifetime *const *);
 int64_t lm_region_refs(lmk_Lifetime *const *);
 /* Monotonic per-loop counter, including lifetimes already retired. */
 int64_t lm_region_created(void);
+int64_t lm_region_peak(void);
+int64_t lm_region_dependencies(void);
+int64_t lm_region_group_capacity(lmk_Lifetime *const *);
 int64_t lm_region_count(void);
 int64_t lm_region_total(void);
 bool lm_region_owns(lmk_Lifetime *const *, void *);

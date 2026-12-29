@@ -181,6 +181,14 @@ uint64_t lm_loop_now(void) {
 
 uint64_t lm_loop_idle_time(void) { return uv_metrics_idle_time(lmk_task_current()->runtime->loop); }
 
+/* These scalar snapshots read only the executing loop. A parked task is
+ * counted until its suspended frame resumes, even after its wake is queued. */
+int64_t lm_loop_parked(void) { return (int64_t)lmk_task_current()->runtime->schedulerState.parked; }
+int64_t lm_loop_runnable(void) { return (int64_t)lmk_runtime_task_load(lmk_task_current()->runtime); }
+int64_t lm_loop_stack_bytes(void) { return (int64_t)lmk_task_current()->runtime->schedulerState.stackBytes; }
+int64_t lm_loop_cached_stacks(void) { return (int64_t)lmk_task_current()->runtime->idleCoroutineCount; }
+uint64_t lm_loop_time_slices(void) { return lmk_task_current()->runtime->schedulerState.timeSlices; }
+
 static void visit(uv_handle_t *h, void *arg) {
     if (!uv_is_closing(h) && uv_is_active(h))
         ++*(int64_t *)arg;

@@ -3,6 +3,7 @@
 #endif
 #include <assert.h>
 #include <lmk/values.h>
+#include <stdlib.h>
 
 /* A yield returns to the same C call frame, even after the queue shrinks
  * to one runnable task. Re-entering the producer would increment twice. */
@@ -51,13 +52,49 @@ static void test_reuse(lmk_Runtime *runtime) {
         batch[i] = lm_spawn(park_once, &answer, sizeof(answer));
     for (size_t i = 0; i < 160; ++i)
         assert(*(const int *)lm_await(batch[i], sizeof(answer)) == answer);
-    assert(runtime->idleCoroutineCount == 128);
+    size_t limit = (32u * 1024 * 1024) / lmk_task_current()->stackSize;
+    if (limit > 128) limit = 128;
+    assert(runtime->idleCoroutineCount == limit);
+    assert(lm_loop_cached_stacks() == (int64_t)limit);
+    assert(runtime->schedulerState.stackMappings == limit + 1);
+    assert(lm_loop_stack_bytes() == (int64_t)((limit + 1) * lmk_task_current()->stackMappingSize));
     lmk_Task *idle = runtime->idleCoroutines;
     uint8_t *stack = idle->stack;
     lm_Task *next = lm_spawn(simple, &answer, sizeof(answer));
     assert(*(const int *)lm_await(next, sizeof(answer)) == answer);
     assert(runtime->idleCoroutines == idle && idle->stack == stack);
     assert(*(const int *)lm_await(batch[0], sizeof(answer)) == answer);
+}
+
+/* A native completion thread can signal a waiting continuation. It may
+ * neither drive the destination loop nor make the suspended stack stealable. */
+static void foreign_wake(void *arg) {
+    lmk_Task *waiting = arg;
+    lmk_runtime_enqueue(waiting->runtime, waiting);
+}
+
+static void wait_on_owner(void *capture, void *out) {
+    lmk_Task *self = lmk_task_current();
+    uv_thread_t owner = uv_thread_self();
+    *(lmk_Task **)capture = self;
+    lmk_task_park();
+    uv_thread_t resumed = uv_thread_self();
+    assert(uv_thread_equal(&owner, &resumed));
+    assert(self == lmk_task_current());
+    *(int *)out = 17;
+}
+
+static void test_foreign_wakeup(lmk_Runtime *rt) {
+    lmk_Task *waiting = NULL;
+    lm_Task *job = lm_spawn(wait_on_owner, &waiting, sizeof(int));
+    lm_yield();
+    assert(waiting && lm_loop_parked() == 1);
+    uv_thread_t thread;
+    assert(!uv_thread_create(&thread, foreign_wake, waiting));
+    assert(!uv_thread_join(&thread));
+    assert(atomic_load(&rt->schedulerState.localSize) == 1);
+    assert(*(const int *)lm_await(job, sizeof(int)) == 17);
+    assert(!lmk_runtime_task_load(rt) && !lm_loop_parked());
 }
 
 static uint8_t cancel_poll(lmk_Completer *completer, lmk_Task *task) {
@@ -84,11 +121,14 @@ static void test_completers(lmk_Task *entry) {
     assert(entry->runtime->schedulerState.pendingResults == 0);
     lm_Task *waiting = lm_spawn(follow, manual, sizeof(first));
     lm_yield();
+    assert(lm_loop_parked() == 1 && lm_loop_runnable() == 0);
     assert(lm_task_resolve(manual, &first, sizeof(first)));
+    assert(lm_loop_runnable() == 1);
     first = 0; // The result owns a copy independent of the producer's stack.
     assert(!lm_task_resolve(manual, &late, sizeof(late)));
     assert(!lm_task_cancel(&manual));
     assert(*(const int *)lm_await(waiting, sizeof(int)) == 42);
+    assert(!lm_loop_parked() && !lm_loop_runnable());
     lm_Task *unused = lm_task_pending(sizeof(int));
     assert(lm_task_cancel(&unused));
     assert(!lm_task_resolve(unused, &late, sizeof(late)));
@@ -98,7 +138,12 @@ static void test_completers(lmk_Task *entry) {
 void lmk_main(lmk_Environment *env) {
     lmk_Task *entry = lmk_task_current();
     assert(entry && entry->runtime == env->thread->runtime);
+    if (env->argc == 2) {
+        // Meson supplies the expected usable size in KiB.
+        assert(entry->stackSize == strtoul(env->argv[1], NULL, 10) * 1024);
+    }
     test_completers(entry);
+    test_foreign_wakeup(entry->runtime);
 
     int input = 20;
     lm_Task *shared = lm_spawn(produce, &input, sizeof(int));

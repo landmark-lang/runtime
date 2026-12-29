@@ -13,20 +13,17 @@ typedef struct __lmk_ThreadStartData {
 static lmk_Thread** $threads = null;
 static size_t $threadCount = 0;
 static size_t $threadCapacity = 32;
-static atomic_uchar $threadListReady = false;
+static uv_once_t registryOnce = UV_ONCE_INIT;
 static atomic_ullong $threadNameCounter = 0;
 static uv_mutex_t $threadListLock;
 
+/* A concurrent lookup must wait until the mutex is fully initialized. */
+static void init_thread_registry(void) {
+    if (uv_mutex_init(&$threadListLock)) abort();
+}
+
 static void __lmk_thread_ensure_registry(void) {
-    uint8_t expected = false;
-    if (atomic_compare_exchange_strong_explicit(
-            &$threadListReady,
-            &expected,
-            true,
-            memory_order_acq_rel,
-            memory_order_relaxed)) {
-        uv_mutex_init(&$threadListLock);
-    }
+    uv_once(&registryOnce, init_thread_registry);
 }
 
 static ssize_t __lmk_thread_findById_unlocked(uv_thread_t handle) {

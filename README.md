@@ -46,19 +46,26 @@ Cancellation signals the child through a separate async handle. A mutex serializ
 The shared libuv pool defaults to `clamp(available CPUs - 1, 4, 64)`. Startup preserves an explicitly supplied `UV_THREADPOOL_SIZE`. Pool jobs execute isolated calculations, while dedicated Landmark threads execute ordinary resumable functions and can submit pool jobs.
 
 ### Standard threads
-- Each standard worker keeps a **local queue** for same-thread scheduling.
-- Standard workers also consume a **shared global queue** for cross-thread scheduling.
-- When a standard worker becomes idle, it tries:
-  1. local queue
-  2. global queue
-  3. stealing from the tail of another standard worker's local queue
+
+Each standard worker dispatches its local FIFO queue first, then the shared queue for fresh native work, then eligible work from another standard worker's tail. The source queue updates its count while holding its own lock. A ready task supplies its own queue links, so enqueueing and dispatching require no node allocation. A task with a stack, saved continuation or lifetime pins stays on its loop. Dedicated Landmark loops never take or offer work through the shared queues.
 
 ### Cooperative CPU-loop yielding
-- Scheduler queues are linked lists of static-lifetime `TaskNode` entries.
-- A fresh native callback at runnable depth one can use the direct-call fast path. A callback that returned blocked starts again with its saved user data.
-- `lmk_task_spawn_resumable` gives the entry point and Landmark work a 256 KiB stack on first dispatch. Resuming a parked or yielded stack always restores its context regardless of queue depth. These continuations stay on their owner loop.
-- `lmk_task_yield()` spends the current execution budget. `lm_yield()` yields immediately. `lmk_task_park()` marks the task blocked and requires an existing wakeup source. AddressSanitizer builds register both sides of each stack switch.
-- Every thread has a diagnostic name; if none is provided, the runtime assigns `thread-<atomic-id>`.
+
+A scheduler turn normally ends after 256 dispatches or approximately one millisecond, whichever comes first. The loop checks elapsed time after each dispatch. Generated loops call `lm_task_poll` on every iteration, including `continue` paths. They check cancellation and spend the task's iteration budget each time. Every sixteenth poll also checks the current turn's elapsed time. When the budget expires, the task rejoins the tail and the scheduler returns to libuv so timers and ready descriptors can run.
+
+This is a cooperative latency target. A long iteration, synchronous callback or foreign call can exceed it. Native code doing extended work must explicitly cooperate or offload work. `lm_yield()` yields immediately. `lmk_task_park()` requires an existing wakeup source. A native state machine that returns blocked starts again with its saved data. A parked Landmark continuation resumes on its original stack. AddressSanitizer builds register both sides of each stack switch.
+
+### Task stack reservations
+
+Each resumable task acquires its stack on first dispatch. The default usable size is 256 KiB. Set `LMK_TASK_STACK_KB` before starting a loop to select 64 through 8192 KiB. Invalid values use the default. The runtime rounds up to a page boundary, adds a guard page at both ends, and keeps the size fixed for that loop. A smaller stack reduces room for recursion, locals, native calls and cleanup. Stacks never move or grow. The idle cache limits apply only to completed tasks. Use admission control to bound live stacks.
+
+`EventLoop::mappedStackBytes()` includes guard pages and cached mappings. Physical memory use depends on the platform. `parkedTasks()` counts suspended frames until they resume. `runnableTasks()` counts locally queued work plus eligible global work. A woken frame can appear in both counts. `cachedStacks()` counts idle continuations. `elapsedTurns()` counts turns that reached the elapsed-time budget.
+
+### Measuring runtime costs
+
+Build the runtime in release mode and run `meson test -C buildDir --benchmark --verbose` from this directory. The `bench_scale` executable measures 4,096 tasks parked on a shared result, allocation and deletion across growing segments, out-of-order retirement, and two shapes of dependency graph. The benchmark can require over 1 GiB of resident memory with the default stack size. Compare fresh processes under equivalent loads and vary `LMK_TASK_STACK_KB` to measure the effect of the stack setting.
+
+The `test_fairness` executable runs a CPU loop alongside a one-shot timer and a ready pipe. It prints checkpoint counts and observed delays. Its progress assertion uses the number of completed iterations so host descheduling alone cannot fail the test.
 
 ### Awaitable results
 
@@ -100,17 +107,11 @@ The runtime owns loop execution, allocator configuration, scheduling handles and
 
 `options.c` validates stream, socket and terminal controls on the owner loop. `system.c` copies environment, CPU, network, account and process snapshots into the destination arena. Optional system queries can return `UV_ENOSYS` on older providers. `library.c` ties native library cleanup to the handle's arena. Explicit close invalidates borrowed symbols immediately.
 
-### Queue Wake Lock
-Each runtime holds a `uv_async_t wake` handle that is **unreferenced by default** so it does not prevent `uv_run` from exiting when all real I/O work is complete.
+### Queue wakeups
 
-When a task continuation is enqueued while there are no other active I/O handles keeping the loop alive (for example, between the moment stdin closes after a read and the moment stdout is acquired for the echo write), `uv_run` would otherwise exit before the scheduler processes the pending continuation.
+The owner starts a referenced `uv_idle_t` when work becomes runnable. This keeps the loop alive across the gap between closing one I/O handle and submitting another. The scheduler stops the idle handle when its queues drain. A local enqueue during a running turn needs no additional wakeup.
 
-To prevent this **premature loop drain**:
-- `__lmk_runtime_activate_scheduler` calls `uv_ref(&runtime->wake)` before `uv_async_send`.  This temporarily makes the wake handle count toward `uv__loop_alive`, bridging the gap between the last I/O handle closing and the first I/O handle of the next continuation opening.
-- `__lmk_runtime_scheduler_tick` calls `uv_unref(&runtime->wake)` when the local queue drains to empty.
-- `__lmk_runtime_on_wake` calls `uv_unref(&runtime->wake)` on spurious wakes where `schedulerActive` is already false.
-
-**Do not remove these `uv_ref`/`uv_unref` calls** without understanding this invariant: any code path that enqueues a task continuation and immediately closes an I/O handle relies on the Queue Wake Lock to keep the loop alive until the continuation executes.
+A foreign thread publishes work under the queue lock and calls `uv_async_send`. Only the owner activates the scheduler. The wake handle is unreferenced so idle loops can exit. Native integrations must keep a destination loop alive until queued notifications are observed. They must register exactly one wakeup per suspension and keep borrowed storage alive until completion.
 
 ## Async Concurrency Model — Non-Blocking Timers
 
@@ -201,6 +202,10 @@ On POSIX, hosted startup ignores `SIGPIPE` if its disposition was the default. A
 
 ABI 4 allocates generated values in growable linked lifetime arenas. `lm_Frame` belongs to the executing task and restores its parent on every exit. `lm_region_retain` and `lm_region_release` count owners of a whole lifetime. `lm_region_hold` records a typed dependency on storage, including interior addresses. Cyclic dependencies share one count. Only the owning event loop changes this graph.
 
+Native code pairs `lmk_lifetime_new` with `lmk_lifetime_dealloc` or the native retirement protocol. Size, capacity, object count and ownership queries leave this lifetime native. It reports zero graph references. Pair `lm_region_new` with `lm_region_release` for managed storage. Mixing the teardown protocols traps. A managed pin retains its entire group and the last unpin can destroy it immediately. Only the owner thread edits the ledger and graph. Borrowed native handles must obey their separate synchronization contracts.
+
+Each group counts incoming dependencies so a fresh owner can skip cycle detection. Small lists use direct comparisons. Broad lists index singleton targets by address and check merged targets by group identity. Merging a cycle discards stale indexes and removes internal edges. `Context::dependencyCount()` counts remaining links. `groupCapacity()` measures the storage held together by a merged group, excluding separate downstream groups. `Context::peakReservedBytes()` tracks the high-water mark of live managed capacity on the loop.
+
 Receiver ownership is resolved lazily when a method uses `__object` or a storage barrier. A nested stack receiver inherits the outer receiver's placement. A simple comparison can run without creating an arena for its caller. `Context::createdLifetimes()` reads the per-thread cumulative counter, including retired lifetimes. Use it alongside `activeLifetimes()` and `reservedBytes()` to distinguish temporary scopes from retained storage.
 
 A task retains the submission arena while queued and running. A separate native scratch arena holds libuv request state until the last callback finishes. Idle I/O objects close when their arena retires. An explicit close remains useful for observing errors and releasing descriptors early.
@@ -242,7 +247,7 @@ Arena traversal uses the same padded allocation span (`lmk_chunk_allocation_span
 
 ### Per-Lifetime Range Ledger
 
-Each `lmk_Lifetime` maintains sorted arrays of payload addresses (`rangeStarts` and `rangeEnds`). Every `lmk_chunk_alloc` records a half-open interval `[start, start+size)`. Binary search locates the insertion point in O(log N) time. Insertion and removal can shift O(N) entries.
+Each lifetime appends payload intervals to a log in allocation order. Each arena segment records the offset of its first entry. Addresses within a segment increase monotonically, so binary search can locate exact and interior pointers even when later segments have lower base addresses. Removing a chunk leaves an empty interval. The log and the arena space of a removed chunk persist until bulk teardown. Appends take amortized constant time. Removing a validated interval changes a single entry.
 
 Lifetime teardown unregisters the ledger, frees the arena blocks and releases the ledger arrays.
 
@@ -258,7 +263,7 @@ uint8_t ok = lmk_lifetime_contains(lifetime, ptr, /*allowSubChunk=*/1);
 
 ### Thread-local address lookup
 
-The owning thread indexes live arena segments by base address. For an interior pointer, `lmk_alloc_resolve_storage` first finds a candidate segment by binary search and then checks the owner's payload ledger. Addresses outside the local index can still belong to the thread's static lifetime, which has its own ledger. A lookup reads a chunk header only after confirming that the address lies in a recorded payload. The index excludes foreign loops and removes every segment before teardown.
+The owning thread indexes live local segments by base address in an AVL tree. Each segment contains its own node. Insertion, lookup and removal take logarithmic time in the number of segments. For an interior pointer, `lmk_alloc_resolve_storage` finds a candidate segment and checks its slice of the owner's payload ledger. Addresses outside the local index can still belong to the thread's static lifetime, which has its own ledger. A lookup reads a chunk header only after confirming that the address lies in a recorded payload. The index excludes foreign loops and removes every segment before teardown.
 
 ### Hierarchical Bottom-Up Validation
 

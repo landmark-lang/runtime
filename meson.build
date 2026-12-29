@@ -229,3 +229,23 @@ if host_machine.system() == 'darwin' or crypto.found()
     )
     benchmark('seeded lookup allocations', provider_bench)
 endif
+
+scale_bench = executable('bench_scale', 'tests/scale.c',
+    include_directories : incdir,
+    link_with : lmk_rt,
+    dependencies : example_deps,
+)
+benchmark('lifetime ledgers, retention and parked stacks', scale_bench)
+
+fairness_test = executable('test_fairness', 'tests/fairness.c',
+    include_directories : incdir,
+    link_with : lmk_rt,
+    dependencies : example_deps,
+)
+test('CPU checkpoints, timers and descriptor readiness', fairness_test, timeout : 10)
+
+test('native and managed lifetime boundaries', find_program('python3'),
+    args : [files('tests/ownership.py'), region_test])
+test('small task stacks', tasks_test, env : ['LMK_TASK_STACK_KB=64'], args : ['64'])
+test('invalid stack configuration uses default', tasks_test,
+    env : ['LMK_TASK_STACK_KB=8'], args : ['256'])

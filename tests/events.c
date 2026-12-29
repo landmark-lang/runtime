@@ -7,6 +7,28 @@
 #include <assert.h>
 #include <unistd.h>
 
+/* Deliberately leave the handle and request with just their native pins.
+ * Completion or cancellation releases the request. The handle retains its
+ * separate arena until uv_close runs on the loop. */
+static void check_last_pins(lmk_Thread *thread) {
+    int64_t baseline = lm_region_count();
+    for (int cancel = 0; cancel < 2; cancel++) {
+        lmk_Lifetime *owner = lm_region_new(), *scratch = lm_region_new();
+        lmk_Context ctx = {.staticLifetime = __static};
+        lmk_UvTimer *timer = lmk_uv_timer_new(owner, thread, ctx);
+        lmk_UvRequest *req = lmk_uv_timer_wait(scratch, thread->runtime, NULL, ctx, timer, 0, 0);
+        lm_region_release(owner);
+        lm_region_release(scratch);
+        assert(lm_region_count() == baseline + 2);
+        if (cancel) lmk_uv_request_cancel(req);
+        // Both timers can fire in one batch on a busy machine. Allow the
+        // close phase to follow the wakeup before checking the last pin.
+        for (int i = 0; i < 4 && lm_region_count() != baseline; i++)
+            lm_await(lm_sleep(1), 1);
+        assert(lm_region_count() == baseline);
+    }
+}
+
 static void check_poll(void) {
     int descriptors[2];
     assert(pipe(descriptors) == 0);
@@ -64,6 +86,7 @@ static void check_native_timer(lmk_Thread *thread) {
 }
 
 void lmk_main(lmk_Environment *env) {
+    check_last_pins(lmk_task_current()->runtime->owner);
     assert(lm_default_pool_size(0) == 4);
     assert(lm_default_pool_size(1) == 4);
     assert(lm_default_pool_size(5) == 4);

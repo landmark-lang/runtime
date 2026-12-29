@@ -126,8 +126,8 @@ int main(int argc, char** args) {
         null        /* objectLifetime — none                   */
     );
 
-    // Delegate control to the libuv event loop.  uv_run blocks until
-    // all handles are closed and the Queue Wake Lock is released.
+    // The referenced idle scheduler keeps the loop alive while work is
+    // runnable. Once it stops, only outstanding referenced I/O keeps it up.
     int result = uv_run($mainThread->eventLoop, UV_RUN_DEFAULT);
     if ($mainThread->runtime->schedulerState.pendingResults) {
         lm_fail("Event loop stopped with unfinished Landmark tasks");

@@ -1,4 +1,4 @@
-#include <lmk/region.h>
+#include <lmk/values.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -6,20 +6,9 @@
 static size_t arenaSize = 0;
 static const size_t LMK_LIFETIME_LEDGER_INITIAL_CAPACITY = 16;
 
-/* Index the backing allocations of local lifetimes. Arena segments never
- * overlap or move. A predecessor search selects at most one lifetime whose
- * range ledger can contain an address. Only its owning thread can see it.
- * Cross-thread jobs copy their inputs or borrow pinned handles explicitly.
- * They must never discover ownership by walking another loop's ledgers. */
-typedef struct {
-    uintptr_t base;
-    size_t capacity;
-    lmk_Lifetime *owner;
-} ArenaRange;
-
+/* Each event loop sees only its own disjoint, non-moving segments. */
 static _Thread_local struct {
-    ArenaRange *ranges;
-    size_t count, capacity;
+    lmk_Arena *tree;
     // The legacy C thread API can append to its parent's static arena.
     // Only the creator resolves those addresses, via its one static ledger.
     lmk_Lifetime *root;
@@ -77,41 +66,73 @@ static size_t getArenaSize() {
 static uv_once_t registryOnce = UV_ONCE_INIT;
 static void init_registry(void) { arenaSize = getArenaSize(); }
 
-/* Upper bound also gives the insertion point for a new, disjoint segment. */
-static size_t after_address(uintptr_t address) {
-    size_t lo = 0, hi = registry.count;
-    while (lo < hi) {
-        size_t mid = lo + (hi - lo) / 2;
-        if (registry.ranges[mid].base <= address) lo = mid + 1;
-        else hi = mid;
+/* Intrusive AVL index. A segment owns its node, so insert/remove never
+ * allocate, copy a backing block or invalidate another segment's address.
+ * The only recursion follows the height of this balanced tree. */
+static int height(lmk_Arena *a) { return a ? a->height : 0; }
+
+static void update_height(lmk_Arena *a) {
+    int left = height(a->branch[0]), right = height(a->branch[1]);
+    a->height = 1 + (left > right ? left : right);
+}
+
+static lmk_Arena *rotate(lmk_Arena *a, int side) {
+    lmk_Arena *top = a->branch[side];
+    a->branch[side] = top->branch[!side];
+    top->branch[!side] = a;
+    update_height(a);
+    update_height(top);
+    return top;
+}
+
+static lmk_Arena *balance(lmk_Arena *a) {
+    update_height(a);
+    int delta = height(a->branch[1]) - height(a->branch[0]);
+    if (delta >= -1 && delta <= 1) return a;
+    int side = delta > 0;
+    lmk_Arena *child = a->branch[side];
+    if (height(child->branch[!side]) > height(child->branch[side]))
+        a->branch[side] = rotate(child, !side);
+    return rotate(a, side);
+}
+
+static lmk_Arena *insert_segment(lmk_Arena *tree, lmk_Arena *a) {
+    if (!tree) {
+        a->height = 1;
+        return a;
     }
-    return lo;
+    int side = (uintptr_t)a->data > (uintptr_t)tree->data;
+    tree->branch[side] = insert_segment(tree->branch[side], a);
+    return balance(tree);
+}
+
+static lmk_Arena *remove_segment(lmk_Arena *tree, lmk_Arena *a) {
+    if (!tree) abort();
+    if (tree != a) {
+        int side = (uintptr_t)a->data > (uintptr_t)tree->data;
+        tree->branch[side] = remove_segment(tree->branch[side], a);
+        return balance(tree);
+    }
+    if (!a->branch[0]) return a->branch[1];
+    if (!a->branch[1]) return a->branch[0];
+    // Transplant the successor itself. Each node belongs to a specific arena.
+    lmk_Arena *next = a->branch[1];
+    while (next->branch[0]) next = next->branch[0];
+    lmk_Arena *right = remove_segment(a->branch[1], next);
+    next->branch[0] = a->branch[0];
+    next->branch[1] = right;
+    return balance(next);
 }
 
 void lm_index_arena(lmk_Lifetime *owner, lmk_Arena *arena) {
-    // The legacy C bootstrap borrows its parent's static lifetime. Never
-    // publish a borrowed segment in the child's address index.
+    // The legacy C bootstrap can append to a borrowed static lifetime.
+    // Only its creator may resolve those addresses.
     if (owner == registry.root || (owner == __static && !registry.root)) return;
     uv_thread_t caller = uv_thread_self();
     if (!uv_thread_equal(&caller, &owner->ledgerOwner)) abort();
-    if (registry.count == registry.capacity) {
-        if (registry.capacity > SIZE_MAX / 2 / sizeof(ArenaRange)) abort();
-        size_t capacity = registry.capacity ? registry.capacity * 2 : 32;
-        ArenaRange *ranges = realloc(registry.ranges, capacity * sizeof(*ranges));
-        if (!ranges) abort();
-        registry.ranges = ranges;
-        registry.capacity = capacity;
-    }
-    uintptr_t base = (uintptr_t)arena->data;
-    size_t pos = after_address(base);
-    ArenaRange *slot = registry.ranges + pos;
-    memmove(slot + 1, slot, (registry.count - pos) * sizeof(*slot));
-    *slot = (ArenaRange){base, arena->capacity, owner};
-    registry.count++;
+    registry.tree = insert_segment(registry.tree, arena);
 }
 
-/* Unpublish all segments before any destructor can re-enter the allocator.
- * The final lifetime releases the index even on short-lived worker threads. */
 static void unindex_lifetime(lmk_Lifetime *owner) {
     uv_thread_t caller = uv_thread_self();
     if (!uv_thread_equal(&caller, &owner->ledgerOwner)) abort();
@@ -119,87 +140,52 @@ static void unindex_lifetime(lmk_Lifetime *owner) {
         registry.root = NULL;
         while (registry.idleCount) lmk_libc_free(registry.idle[--registry.idleCount]);
     } else {
-        for (lmk_Arena *a = owner->arena; a; a = a->next) {
-            if (!a->data) continue;
-            size_t pos = after_address((uintptr_t)a->data);
-            if (!pos || registry.ranges[pos - 1].base != (uintptr_t)a->data ||
-                registry.ranges[pos - 1].owner != owner) abort();
-            memmove(registry.ranges + pos - 1, registry.ranges + pos,
-                    (registry.count - pos) * sizeof(ArenaRange));
-            registry.count--;
-        }
-    }
-    if (!registry.count && !registry.root) {
-        free(registry.ranges);
-        registry.ranges = NULL;
-        registry.capacity = 0;
+        // Unpublish the whole lifetime before any destructor can re-enter.
+        for (lmk_Arena *a = owner->arena; a; a = a->next)
+            if (a->data) registry.tree = remove_segment(registry.tree, a);
     }
 }
 
-static int __lmk_lifetime_ledger_find_index(lmk_Lifetime* lifetime,
-                                            uintptr_t address,
-                                            uint8_t allowSubChunk,
-                                            uintptr_t* outStart,
-                                            uintptr_t* outEnd) {
-    if (is_undefined(lifetime) ||
-        lifetime->rangeCount == 0 ||
-        is_undefined(lifetime->rangeStarts) ||
-        is_undefined(lifetime->rangeEnds)) {
-        return -1;
+static lmk_Arena *segment_for(uintptr_t address) {
+    lmk_Arena *a = registry.tree;
+    while (a) {
+        uintptr_t base = (uintptr_t)a->data;
+        if (address - base < a->capacity) return a;
+        a = a->branch[address > base];
     }
+    // Static segments are linked in order of geometric growth.
+    if (registry.root) {
+        for (a = registry.root->arena; a; a = a->next)
+            if (a->data && address - (uintptr_t)a->data < a->capacity) return a;
+    }
+    return NULL;
+}
 
-    size_t lo = 0;
-    size_t hi = lifetime->rangeCount;
+/* Entries append in allocation order. Within a segment payload addresses
+ * increase monotonically, even when a later segment has a lower address.
+ * An empty interval preserves the search order after explicit deallocation. */
+static size_t ledger_index(lmk_Arena *a, uintptr_t address, bool interior) {
+    lmk_Lifetime *l = a->owner;
+    size_t lo = a->firstRange, hi = a->next ? a->next->firstRange : l->rangeCount;
     while (lo < hi) {
         size_t mid = lo + (hi - lo) / 2;
-        if (lifetime->rangeStarts[mid] <= address) {
-            lo = mid + 1;
-        } else {
-            hi = mid;
-        }
+        if (l->rangeStarts[mid] <= address) lo = mid + 1;
+        else hi = mid;
     }
-
-    if (lo == 0) {
-        return -1;
-    }
-
-    size_t index = lo - 1;
-    uintptr_t start = lifetime->rangeStarts[index];
-    uintptr_t end = lifetime->rangeEnds[index];
-    if (start != address && (!allowSubChunk || address >= end)) {
-        return -1;
-    }
-
-    if (is_not_undefined(outStart)) {
-        *outStart = start;
-    }
-    if (is_not_undefined(outEnd)) {
-        *outEnd = end;
-    }
-    return (int)index;
+    if (lo == a->firstRange || address >= l->rangeEnds[lo - 1]) return SIZE_MAX;
+    return interior || l->rangeStarts[lo - 1] == address ? lo - 1 : SIZE_MAX;
 }
 
-void __lmk_lifetime_ledger_remove(lmk_Lifetime* lifetime, uintptr_t start, uintptr_t end) {
-    int index = __lmk_lifetime_ledger_find_index(lifetime, start, false, null, null);
-    if (index < 0) {
-        return;
-    }
-
-    if (lifetime->rangeEnds[index] != end) {
-        return;
-    }
-
-    size_t tailCount = lifetime->rangeCount - (size_t)index - 1;
-    if (tailCount > 0) {
-        memmove(&lifetime->rangeStarts[index],
-                &lifetime->rangeStarts[index + 1],
-                tailCount * sizeof(uintptr_t));
-        memmove(&lifetime->rangeEnds[index],
-                &lifetime->rangeEnds[index + 1],
-                tailCount * sizeof(uintptr_t));
-    }
-
-    lifetime->rangeCount--;
+lmk_Chunk *__lmk_lifetime_ledger_remove(lmk_Lifetime *l, uintptr_t start) {
+    lmk_Arena *a = segment_for(start);
+    if (!a || a->owner != l) return NULL;
+    size_t i = ledger_index(a, start, false);
+    if (i == SIZE_MAX) return NULL;
+    lmk_Chunk *chunk = (lmk_Chunk *)(start - sizeof(lmk_Chunk));
+    if (!lmk_mem_validate(chunk) || chunk->invalidated || chunk->lifetime != l ||
+        chunk->$size != l->rangeEnds[i] - start) return NULL;
+    l->rangeEnds[i] = start;
+    return chunk;
 }
 
 lmk_Lifetime* lmk_lifetime_new(lmk_Thread* thread) {
@@ -261,6 +247,8 @@ void lmk_lifetime_unpin(lmk_Lifetime* lifetime) {
         return;
     }
 
+    // Reject a foreign release before changing either ownership counter.
+    if (lifetime != __static && lifetime->region) lm_require_owner(lifetime);
     size_t current = atomic_load_explicit(&lifetime->pinCount, memory_order_relaxed);
     while (current > 0) {
         if (atomic_compare_exchange_weak_explicit(
@@ -283,6 +271,8 @@ uint8_t lmk_lifetime_canRelease(lmk_Lifetime* lifetime) {
 }
 
 void lmk_lifetime_group(lmk_Lifetime* lifetime, lmk_Lifetime* other) {
+    if (lifetime->region || other->region)
+        lm_fail("Cannot group reference-counted lifetimes in a native tree");
     //? If this is not the owner of its lifetime group....
     if (is_not_undefined(lifetime->group)) {
         lmk_lifetime_group(lifetime->group, other);
@@ -306,6 +296,7 @@ void lmk_lifetime_group(lmk_Lifetime* lifetime, lmk_Lifetime* other) {
  * callback releases a remaining handle pin on the owner thread. */
 void lmk_lifetime_retire(lmk_Lifetime *lifetime) {
     if (!lifetime || lifetime==__static || lifetime->retired) abort();
+    if (lifetime->region) lm_fail("Use lm_region_release for a Landmark Context");
     lifetime->retired=true;
     if (lmk_lifetime_canRelease(lifetime)) lmk_lifetime_dealloc(lifetime);
 }
@@ -316,6 +307,8 @@ void lmk_lifetime_dealloc(lmk_Lifetime* lifetime) {
         return;
     }
 
+    // finish() detaches graph metadata only after the last owner releases.
+    if (lifetime->region) lm_fail("Use lm_region_release for a Landmark Context");
     if (!lmk_lifetime_canRelease(lifetime)) {
         lmk_runtime_panic(lifetime->thread, __lmk_string_new("Attempted to deallocate a pinned lifetime while async tasks still reference it.", 79, false));
         return;
@@ -543,12 +536,7 @@ void lmk_mem_dealloc(lmk_Chunk* chunk) {
     lmk_libc_free(chunk);
 }
 
-/* ---------------------------------------------------------------------------
- * Internal helper: insert a [start, end) range into the lifetime's sorted
- * range ledger.  The ledger is a plain heap-allocated pair of uintptr_t[]
- * arrays managed outside the arena so that it remains valid while the arena
- * itself is being interrogated.
- * --------------------------------------------------------------------------- */
+/* Grow the lifetime log geometrically. Segment offsets survive relocation. */
 void __lmk_lifetime_ledger_insert(lmk_Lifetime* lifetime, uintptr_t start, uintptr_t end) {
     // Grow the ledger if needed (doubling strategy, initial capacity 16).
     if (lifetime->rangeCount >= lifetime->rangeCapacity) {
@@ -571,27 +559,9 @@ void __lmk_lifetime_ledger_insert(lmk_Lifetime* lifetime, uintptr_t start, uintp
         lifetime->rangeCapacity = newCap;
     }
 
-    // Find insertion point via binary search to maintain ascending order.
-    size_t lo = 0, hi = lifetime->rangeCount;
-    while (lo < hi) {
-        size_t mid = lo + (hi - lo) / 2;
-        if (lifetime->rangeStarts[mid] < start) {
-            lo = mid + 1;
-        } else {
-            hi = mid;
-        }
-    }
-
-    // Shift everything from lo onward to make room using memmove for efficiency.
-    size_t count = lifetime->rangeCount;
-    if (lo < count) {
-        memmove(&lifetime->rangeStarts[lo + 1], &lifetime->rangeStarts[lo], (count - lo) * sizeof(uintptr_t));
-        memmove(&lifetime->rangeEnds[lo + 1],   &lifetime->rangeEnds[lo],   (count - lo) * sizeof(uintptr_t));
-    }
-
-    lifetime->rangeStarts[lo] = start;
-    lifetime->rangeEnds[lo]   = end;
-    lifetime->rangeCount++;
+    size_t i = lifetime->rangeCount++;
+    lifetime->rangeStarts[i] = start;
+    lifetime->rangeEnds[i] = end;
 }
 
 /* ---------------------------------------------------------------------------
@@ -605,20 +575,20 @@ uint8_t lmk_lifetime_contains(lmk_Lifetime* lifetime, const void* ptr, uint8_t a
     return lmk_lifetime_resolve_chunk(lifetime,ptr,allowSubChunk)!=NULL;
 }
 
-static lmk_Chunk* storage(lmk_Lifetime* lifetime, const void* ptr, uint8_t allowSubChunk) {
-    uintptr_t start = 0;
-    if (__lmk_lifetime_ledger_find_index(lifetime, (uintptr_t)ptr, allowSubChunk, &start, null) < 0) {
-        return null;
-    }
-
-    lmk_Chunk* chunk = (lmk_Chunk*)(start - sizeof(lmk_Chunk));
-    return lmk_mem_validate(chunk) ? chunk : null;
+/* Validate the precise payload interval before touching a candidate header. */
+static lmk_Chunk *storage(lmk_Arena *arena, const void *ptr, bool interior) {
+    size_t index = ledger_index(arena, (uintptr_t)ptr, interior);
+    if (index == SIZE_MAX) return NULL;
+    uintptr_t start = arena->owner->rangeStarts[index];
+    lmk_Chunk *chunk = (lmk_Chunk *)(start - sizeof(lmk_Chunk));
+    return lmk_mem_validate(chunk) ? chunk : NULL;
 }
 
-lmk_Chunk* lmk_lifetime_resolve_chunk(lmk_Lifetime *lifetime,const void *ptr,uint8_t allowSubChunk){
-    uv_thread_t caller = uv_thread_self();
-    if (!lifetime || !uv_thread_equal(&caller, &lifetime->ledgerOwner)) return NULL;
-    lmk_Chunk *c=storage(lifetime,ptr,allowSubChunk);
+lmk_Chunk *lmk_lifetime_resolve_chunk(lmk_Lifetime *lifetime, const void *ptr, uint8_t allowSubChunk) {
+    if (!lifetime || !ptr) return NULL;
+    lmk_Arena *a = segment_for((uintptr_t)ptr);
+    if (!a || a->owner != lifetime) return NULL;
+    lmk_Chunk *c = storage(a, ptr, allowSubChunk);
     return c && !c->invalidated ? c : NULL;
 }
 
@@ -627,21 +597,10 @@ lmk_Chunk* lmk_alloc_resolve_chunk(const void* address) {
     return c && !c->invalidated ? c : NULL;
 }
 
-lmk_Chunk* lmk_alloc_resolve_storage(const void* address) {
-    if (is_undefined(address)) {
-        return null;
-    }
-
-
-    // Never read a candidate header until the allocation ledger has
-    // verified the exact payload interval. Padding and removed chunks miss.
-    uintptr_t key = (uintptr_t)address;
-    size_t pos = after_address(key);
-    if (pos) {
-        ArenaRange range = registry.ranges[pos - 1];
-        if (key - range.base < range.capacity) return storage(range.owner, address, true);
-    }
-    return registry.root ? storage(registry.root, address, true) : NULL;
+lmk_Chunk *lmk_alloc_resolve_storage(const void *address) {
+    if (!address) return NULL;
+    lmk_Arena *a = segment_for((uintptr_t)address);
+    return a ? storage(a, address, true) : NULL;
 }
 
 /* ---------------------------------------------------------------------------

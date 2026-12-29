@@ -66,7 +66,7 @@ cryptography), `libuv` pushes the work onto its internal queue.
 
 ## Landmark coordination and workers
 
-The cooperative scheduler and libuv worker pool have different ownership rules. A generated `await` parks the current resumable task. Only the loop thread may mutate scheduler queues, result lists, cancellation bindings and roots. A completion listener runs after the producer has finished cleanup. It may request cancellation of another task but cannot suspend.
+The cooperative scheduler and libuv worker pool have different ownership rules. A generated `await` parks the current resumable task. Foreign producers may submit through the synchronized enqueue API. Only the loop thread drives its libuv handles and mutates result lists, cancellation bindings and roots. The scheduler returns to libuv at cooperative checkpoints after approximately one millisecond or when the dispatch budget runs out. A synchronous foreign call can delay the next checkpoint. A completion listener runs after the producer has finished cleanup. It may request cancellation of another task but cannot suspend.
 
 - `src/task/result.c` separates reserving a result from starting its producer. A queued group child can be cancelled before it has a stack. Only one path publishes its result and releases its pin.
 - `src/task/coordination.c` implements bounded groups, cancellation sources, task deadlines and FIFO mutex handoff. A cancelled join still runs its drain. A normal await never gives the waiter ownership of a shared dependency.

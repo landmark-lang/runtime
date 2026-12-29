@@ -146,11 +146,12 @@ bool lm_task_completed(lm_Task *const *handle);
 bool lm_task_should_cancel(void);
 /* A traced Landmark loop already has its task in the trace frame. Charge
  * ordinary iterations here without looking up thread-local scheduler state.
+ * Every sixteenth poll also checks elapsed time in lmk_task_yield.
  * The scheduler handles budget expiry, masked cancellation, native workers
  * and fast callbacks, including cancellation while a coroutine was parked. */
 static inline bool lm_task_poll(lmk_Task *task) {
   if (task && !task->contextFastPath && !task->cancellationRequested &&
-      task->executionBudget > 1) {
+      task->executionBudget > 1 && (task->executionBudget & 15) != 1) {
     task->executionBudget--;
     return false;
   }
@@ -289,6 +290,12 @@ lmk_Array lm_loop_types(void);
 int64_t lm_loop_timeout(void);
 int64_t lm_loop_descriptor(void);
 int64_t lm_loop_handles(void);
+/* Owner-loop snapshots. Counts are instantaneous except elapsed turns. */
+int64_t lm_loop_parked(void);
+int64_t lm_loop_runnable(void);
+int64_t lm_loop_stack_bytes(void);
+int64_t lm_loop_cached_stacks(void);
+uint64_t lm_loop_time_slices(void);
 lm_Task *lm_entropy(int64_t count);
 /* File metadata, streaming directories and path operations. */
 lm_Task *lm_fs_fstat(lm_IO *const *self);

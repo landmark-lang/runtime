@@ -139,12 +139,12 @@ static void __lmk_uv_request_finish(lmk_UvRequest* request, int status, ssize_t 
         }
     }
 
+    // The last pin may destroy the entire request arena. The scheduler
+    // owns the waiter independently, so snapshot both pointers first.
+    lmk_Task *waiter = request->task;
+    lmk_Runtime *runtime = request->runtime;
     __lmk_uv_unpin_context(request->lifetime, request->staticLifetime, request->localLifetime, request->objectLifetime);
-
-    if (is_not_undefined(request->task)) {
-        request->task->state = lmk_TaskCompleted;
-        lmk_runtime_enqueue(request->runtime, request->task);
-    }
+    if (waiter) lmk_runtime_enqueue(runtime, waiter);
 }
 
 static void __lmk_uv_handle_init_base(lmk_UvHandleBase* base, lmk_Lifetime* lifetime, lmk_Thread* thread, lmk_Context parentContext, uv_handle_t* handle) {
@@ -168,8 +168,11 @@ static void __lmk_uv_on_handle_closed(uv_handle_t* handle) {
 
     atomic_store_explicit(&base->open, false, memory_order_release);
     lmk_Lifetime *owner = base->lifetime;
+    // Only a retired native owner needs explicit deallocation after unpin.
+    // A managed owner may already have disappeared by then.
+    bool retired = owner->retired;
     __lmk_uv_unpin_context(owner, base->staticLifetime, base->localLifetime, base->objectLifetime);
-    if (owner->retired && lmk_lifetime_canRelease(owner)) lmk_lifetime_dealloc(owner);
+    if (retired && lmk_lifetime_canRelease(owner)) lmk_lifetime_dealloc(owner);
 }
 
 static void __lmk_uv_cancel_pending(lmk_UvRequest* request) {
@@ -1322,6 +1325,7 @@ void lmk_uv_request_cancel(lmk_UvRequest* request) {
     case lmk_UvRequestFsPoll: uv_fs_poll_stop((uv_fs_poll_t *)handle); break;
     default: break;
     }
+    bool close_timer = request->kind == lmk_UvRequestTimer;
     __lmk_uv_request_finish(request, UV_ECANCELED, 0);
-    if (request->kind == lmk_UvRequestTimer) lmk_uv_handle_close(base);
+    if (close_timer) lmk_uv_handle_close(base);
 }

@@ -23,6 +23,7 @@ static lmk_Arena *lmk_arena_makeChild(lmk_Arena *parent, size_t required) {
     }
     lmk_Arena *arena = lmk_arena_new(nextCapacity);
     arena->owner = parent->owner;
+    if (arena->owner) arena->firstRange = arena->owner->rangeCount;
 
     //? If this is the first entry...
     if (is_undefined(parent->next)) {
