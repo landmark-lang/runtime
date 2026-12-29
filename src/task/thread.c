@@ -126,7 +126,6 @@ lmk_Thread* lmk_thread_initKindNamed(lmk_ThreadKind kind, const char* name) {
     thread->eventLoop = (uv_loop_t*)__lmk_chunk_alloc(sizeof(uv_loop_t));
     thread->runtime = (lmk_Runtime*)__lmk_chunk_alloc(sizeof(lmk_Runtime));
     thread->threadID = (uv_thread_t)0;
-    thread->kind = lmk_ThreadStandard;
     thread->primary = false;
     thread->name = __lmk_thread_make_name(name);
     thread->uncaught_error = null;
@@ -141,7 +140,6 @@ lmk_Thread* lmk_thread_initKindNamed(lmk_ThreadKind kind, const char* name) {
 }
 
 lmk_Thread* lmk_thread_initKind(lmk_ThreadKind kind) {
-    (void)kind;
     return lmk_thread_initKindNamed(kind, null);
 }
 

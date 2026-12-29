@@ -163,11 +163,6 @@ typedef enum {
 typedef void (*lmk_destructor)(void*);
 
 /**
- * Something used to describe any task handle in Landmark. This is easy because libUV did it for us.
- */
-typedef uv_handle_t lmk_TaskHandle;
-
-/**
  * @since 0.0.1
  *
  * The data type of functions that allow us to allocate memory inside of a Lifetime. All memory allocated in the content of this lifetime would be handled
@@ -643,11 +638,6 @@ typedef struct __lmk_Thread {
     struct __lmk_Runtime* runtime;
 
     /**
-     * Thread scheduling classification.
-     */
-    lmk_ThreadKind kind;
-
-    /**
      * Is this the primary thread?
      */
     uint8_t primary;
@@ -689,19 +679,13 @@ typedef struct __lmk_Thread {
 
 typedef struct lm_Task lm_Task;
 
-/**
- * This is fair to be honest.
- */
+/* A runnable task carries its own queue links. Suspended tasks register
+ * with the operation that will wake them. */
 typedef struct LMK_CACHE_ALIGNED __lmk_Task {
     /**
      * The current state of this task.
      */
     lmk_TaskStatus state;
-
-    /**
-     * The current task handle that's blocking this task. It is basically what we poll for to see if the task can be continued.
-     */
-    lmk_TaskHandle* handle;
 
     /**
      * The function to call that should modify the state of this task itself.
@@ -799,20 +783,12 @@ typedef struct __lmk_OffloadRequest {
     size_t argCount;
     void** args;
     void* result;
-    int status;
 } lmk_OffloadRequest;
-
-typedef struct __lmk_TaskNode {
-    struct __lmk_TaskNode* next;
-    struct __lmk_TaskNode* prev;
-    lmk_Task* task;
-} lmk_TaskNode;
 
 typedef struct LMK_CACHE_ALIGNED __lmk_RuntimeSchedulerState {
     uv_mutex_t localLock;
     atomic_uchar schedulerActive;
     size_t executionBudget;
-    size_t executionBudgetUsed;
     atomic_size_t localSize;
     lmk_Task* localHead;
     lmk_Task* localTail;
@@ -825,7 +801,7 @@ typedef struct LMK_CACHE_ALIGNED __lmk_RuntimeSchedulerState {
     /* A dispatch turn ends on either work count or elapsed monotonic time.
      * Stack accounting includes guard pages and idle cached mappings. */
     uint64_t turnStart, timeSlices;
-    size_t stackSize, stackMappings, stackBytes, parked;
+    size_t stackSize, stackBytes, parked;
 } lmk_RuntimeSchedulerState;
 
 typedef struct LMK_CACHE_ALIGNED __lmk_Runtime {
@@ -864,18 +840,15 @@ typedef struct __lmk_LandmarkTTYStream {
     uv_tty_t handle;
     lmk_Thread* thread;
     uv_file fd;
-    int readable;
     atomic_size_t refCount;
     atomic_uchar open;
     atomic_uchar closing;
-    uint8_t exclusiveAccess;
 } lmk_LandmarkTTYStream;
 
 typedef struct __lmk_UvRequest {
     lmk_UvRequestKind kind;
     struct __lmk_Runtime* runtime;
     struct __lmk_Task* task;
-    lmk_Context context;
     lmk_Lifetime* lifetime;
     lmk_Lifetime* staticLifetime;
     lmk_Lifetime* localLifetime;
@@ -912,9 +885,6 @@ typedef struct __lmk_UvRequest {
 } lmk_UvRequest;
 
 typedef struct __lmk_UvHandleBase {
-    lmk_Thread* thread;
-    lmk_Runtime* runtime;
-    lmk_Context context;
     lmk_Lifetime* lifetime;
     lmk_Lifetime* staticLifetime;
     lmk_Lifetime* localLifetime;

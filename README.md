@@ -85,9 +85,11 @@ The owner loop tracks open files and handles. Socket and pipe copies share close
 
 ### Exclusive TCP sessions
 
-The HTTP accept loop calls `acceptSession` after acquiring a permit. It waits on the native accept request directly and allocates the accepted socket in the session lifetime. Cancelling an unfinished accept withdraws its candidate and leaves the listener available to its owner.
+The HTTP accept loop calls `acceptSession` after acquiring a permit. If libuv already holds a connection, the loop claims it directly. Otherwise the loop waits on the native accept request. Both paths allocate the socket in the session lifetime. Cancelling an unfinished accept withdraws its candidate and leaves the listener available to its owner.
 
-A plain HTTP session processes one exchange at a time. Its `TimedStream` methods can park the session itself because no other operation owns the buffer. Reads fill the unused suffix of the connection buffer. A write tries `uv_try_write` first and queues only the remaining bytes. TLS sessions keep using their record reader, encrypted writer and close notification.
+A plain HTTP session processes one exchange at a time. Its `TimedStream` methods can park the session itself because no other operation owns the buffer. After checking cancellation and the deadline, a read can fill the unused suffix of the connection buffer with one nonblocking `recv` on platforms with `MSG_DONTWAIT`. If no data is ready, libuv waits for readability under the same deadline. An outstanding read retains exclusive access to the next bytes. A write tries `uv_try_write` first and queues only the remaining bytes.
+
+After the final reply, `finishSession` signals EOF and closes the socket. On POSIX systems with an empty write queue, it issues `shutdown(SHUT_WR)` and hands the socket to `uv_close` in the same turn. If writes are still queued, libuv drains them under the remaining deadline. Ordinary TCP half-close still goes through libuv so the connection can continue receiving data. TLS sessions use their record reader, encrypted writer and close notification.
 
 Each pending plain TCP operation borrows one loop-local timer. The reader supplies the same absolute monotonic deadline on every refill. A completed request wins over a late timer callback. On timeout or cancellation, a read detaches its subscription. A queued write or shutdown on an exclusive session closes the socket to force completion. The real callback still owns the wakeup, so the waiting frame keeps its buffers live through cleanup. The loop caches up to 64 inactive deadline timers and closes them at shutdown.
 

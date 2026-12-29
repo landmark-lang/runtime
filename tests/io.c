@@ -82,6 +82,19 @@ static void check_timed_tcp(void) {
     lm_yield();
     assert(lm_task_cancel(&pending));
     assert(lm_await_discard(pending) == LM_AWAIT_TARGET_CANCELLED);
+    // Connect before installing an accept waiter. Give the loop a poll so
+    // libuv can hold the incoming descriptor until the session claims it.
+    lm_IO *early = await_object(lm_tcp_connect(host, port));
+    lm_await(lm_sleep(1), sizeof(uint8_t));
+    lm_IO *accepted = lm_tcp_accept_session(&listener);
+    assert(lm_io_local_port(&accepted) == port);
+    assert(lm_io_peer_port(&accepted) == lm_io_local_port(&early));
+    lm_tcp_finish_session(&accepted, lm_monotonic_ms());
+    expect_code("ETIMEDOUT");
+    // An expired finish must still close the socket and leave the listener usable.
+    assert(!lm_stream_writable(&accepted));
+    expect_code("EBADF");
+    lm_io_close(&early);
     static char payload[2 * 1024 * 1024];
     for (size_t i = 0; i < sizeof payload; i++) payload[i] = (char)(i % 251);
     lmk_String data = lm_text(payload, sizeof payload);
@@ -101,11 +114,17 @@ static void check_timed_tcp(void) {
             expect_code("ETIMEDOUT");
             lm_Task *read = lm_spawn(parked_read, &socket, sizeof(int64_t));
             lm_yield();
+            // An exclusive read cannot displace the existing subscription.
+            assert(!lm_tcp_read_until(&socket, buffer, 2, lm_monotonic_ms() + 5000));
+            expect_code("EBUSY");
             assert(lm_task_cancel(&read));
             assert(lm_await_discard(read) == LM_AWAIT_TARGET_CANCELLED);
             // Both prior reads left the same connection usable.
             int64_t deadline = lm_monotonic_ms() + 5000;
             assert(lm_tcp_write_until(&peer, lm_text("z", 1), deadline) == 1);
+            // Already buffered data must survive an expired read.
+            assert(!lm_tcp_read_until(&socket, buffer, 2, lm_monotonic_ms()));
+            expect_code("ETIMEDOUT");
             assert(lm_tcp_read_until(&socket, buffer, 2, deadline) == 1);
             assert(!memcmp(bytes, "xyz", 3));
             lm_Task *writer = lm_spawn(queued_write, &write, sizeof(int64_t));
@@ -125,7 +144,17 @@ static void check_timed_tcp(void) {
                 assert(*(const int64_t *)lm_await(writer, sizeof(int64_t)) == sizeof payload);
                 lm_tcp_shutdown_until(&socket, deadline);
                 assert(!lm_tcp_read_until(&peer, buffer, 0, deadline));
+                // Half-close keeps the read side usable. The peer can still
+                // send its final byte before finishing the entire session.
+                assert(lm_tcp_write_until(&peer, lm_text("!", 1), deadline) == 1);
+                lm_tcp_finish_session(&peer, deadline);
+                lm_tcp_finish_session(&peer, deadline);
+                assert(lm_tcp_read_until(&socket, buffer, 0, deadline) == 1);
+                assert(bytes[0] == '!');
+                assert(!lm_tcp_read_until(&socket, buffer, 0, deadline));
                 assert(!lm_failure_pending());
+                assert(!lm_stream_writable(&peer));
+                expect_code("EBADF");
             }
         }
         lm_io_close(&socket);

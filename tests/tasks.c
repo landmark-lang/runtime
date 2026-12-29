@@ -56,7 +56,6 @@ static void test_reuse(lmk_Runtime *runtime) {
     if (limit > 128) limit = 128;
     assert(runtime->idleCoroutineCount == limit);
     assert(lm_loop_cached_stacks() == (int64_t)limit);
-    assert(runtime->schedulerState.stackMappings == limit + 1);
     assert(lm_loop_stack_bytes() == (int64_t)((limit + 1) * lmk_task_current()->stackMappingSize));
     lmk_Task *idle = runtime->idleCoroutines;
     uint8_t *stack = idle->stack;

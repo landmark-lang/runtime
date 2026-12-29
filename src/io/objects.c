@@ -534,7 +534,14 @@ static int open_socket(Operation *op, lmk_TaskScope scope, void *out) {
     if (accept) {
         lmk_UvHandleBase *server = op->object->base;
         if (server->pendingAccept) status = UV_EBUSY;
-        else {
+        else if (server->connectionReady) {
+            // libuv already accepted a descriptor between waiters. Consume
+            // it on this loop without manufacturing a completed request or
+            // toggling the listener's reference count. The usual ownership
+            // and cancellation checks below still apply to the new client.
+            server->connectionReady = false;
+            status = uv_accept((uv_stream_t *)server->handle, (uv_stream_t *)io->base->handle);
+        } else {
             uv_ref(server->handle);
             lmk_UvRequest *request = pipe
                 ? lmk_uv_pipe_accept(scope.lifetime, rt, NULL, ctx, (lmk_UvPipe *)server, (lmk_UvPipe *)io->base, 1)
@@ -1265,13 +1272,39 @@ static int wait_tcp(lm_IO *io, int kind, lmk_IoBuffer *buffer, int64_t deadline)
 /* Read directly into the unused suffix. No task result or temporary text owns
  * these bytes. A cancelled read stops its subscription and leaves TCP open. */
 int64_t lm_tcp_read_until(lm_IO *const *self, lmk_Array bytes, int64_t start, int64_t deadline) {
-    if (lm_task_should_cancel() || !lm_io_handle(self) || (*self)->eof) return 0;
+    if (lm_task_should_cancel()) return 0;
+    uv_handle_t *handle = lm_io_handle(self);
+    if (!handle || (*self)->eof) return 0;
     if (!bytes.data || bytes.width != 1 || start < 0 || (size_t)start >= bytes.length ||
         bytes.length - (size_t)start > INT_MAX) {
         lm_uv_error(UV_EINVAL);
         return 0;
     }
     lmk_IoBuffer buffer = {.data = (char *)bytes.data + start, .capacity = bytes.length - (size_t)start};
+    // A client often sends its request before the accept task runs. Try a
+    // single nonblocking receive on this loop, without installing a timer
+    // or switching stacks. Never take bytes from an outstanding reader.
+    if (deadline <= lm_monotonic_ms()) {
+        lm_uv_error(UV_ETIMEDOUT);
+        return 0;
+    }
+#if defined(MSG_DONTWAIT) && !defined(_WIN32)
+    uv_os_fd_t fd;
+    if (!(*self)->base->pendingRead && uv_fileno(handle, &fd) == 0) {
+        ssize_t n = recv(fd, buffer.data, buffer.capacity, MSG_DONTWAIT);
+        if (n > 0) return n;
+        if (!n) {
+            (*self)->eof = true;
+            return 0;
+        }
+        if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+            lm_uv_error(uv_translate_sys_error(errno));
+            return 0;
+        }
+    }
+#endif
+    // No bytes yet. The regular libuv path checks the remaining deadline,
+    // rejects competing readers and owns cancellation until the callback.
     int status = wait_tcp(*self, STREAM_READ, &buffer, deadline);
     if (status == UV_EOF) (*self)->eof = true;
     else if (status && !lm_task_should_cancel()) lm_uv_error(status);
@@ -1308,6 +1341,31 @@ void lm_tcp_shutdown_until(lm_IO *const *self, int64_t deadline) {
     if (lm_task_should_cancel() || !lm_io_handle(self)) return;
     int status = wait_tcp(*self, STREAM_SHUTDOWN, NULL, deadline);
     if (status && !lm_task_should_cancel()) lm_uv_error(status);
+}
+
+/* End an exclusive session after the final write. With no queued bytes the
+ * kernel can order FIN after the data immediately. Close through libuv in
+ * the same turn so no caller can observe stale writable state. A normal
+ * half-close, where the socket remains usable for reads, must use libuv. */
+void lm_tcp_finish_session(lm_IO *const *self, int64_t deadline) {
+    lm_IO *io = checked(self);
+    if (io->closed) return;
+#if defined(SHUT_WR) && !defined(_WIN32)
+    uv_os_fd_t fd;
+    uv_handle_t *handle = io->base->handle;
+    if (!lm_task_should_cancel() && deadline > lm_monotonic_ms() &&
+        uv_stream_get_write_queue_size((uv_stream_t *)handle) == 0 &&
+        uv_fileno(handle, &fd) == 0) {
+        int rc = shutdown(fd, SHUT_WR);
+        int status = rc ? uv_translate_sys_error(errno) : 0;
+        dispose(io);
+        if (status) lm_uv_error(status);
+        return;
+    }
+#endif
+    // Let libuv drain outstanding writes under the original time limit.
+    lm_tcp_shutdown_until(self, deadline);
+    dispose(io);
 }
 
 /* Both task producers and serial accept loops use the same native ownership
@@ -1604,7 +1662,7 @@ void lm_timer_again(lm_IO *const *self) {
         return;
     }
     lmk_uv_timer_stop(timer);
-    uv_update_time(timer->base.runtime->loop);
+    uv_update_time(timer->handle.loop);
     lm_uv_error(uv_timer_again(&timer->handle));
 }
 
@@ -1633,7 +1691,7 @@ int64_t lm_timer_due(lm_IO *const *self) {
     lmk_UvTimer *timer = live_timer(self);
     if (!timer || !uv_is_active(timer->base.handle))
         return 0;
-    uv_update_time(timer->base.runtime->loop);
+    uv_update_time(timer->handle.loop);
     return (int64_t)uv_timer_get_due_in(&timer->handle);
 }
 

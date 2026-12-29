@@ -93,11 +93,10 @@ static void __lmk_uv_unpin_context(lmk_Lifetime* lifetime, lmk_Lifetime* staticL
 
 static lmk_UvRequest* __lmk_uv_request_new(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk_Task* task, lmk_Context parentContext, lmk_UvRequestKind kind) {
     lmk_UvRequest* request = (lmk_UvRequest*)lmk_chunk_alloc(lifetime, sizeof(lmk_UvRequest), lmk_TypeRunnable);
-    memset(request, 0, sizeof(lmk_UvRequest));
+    // lmk_chunk_alloc clears the full payload, including recycled scratch storage.
     request->kind = kind;
     request->runtime = is_not_undefined(runtime) ? runtime : (is_not_undefined(task) ? task->runtime : null);
     request->task = task;
-    request->context = parentContext;
     request->lifetime = lifetime;
     atomic_init(&request->completed, false);
     __lmk_uv_pin_context(lifetime, parentContext, &request->staticLifetime, &request->localLifetime, &request->objectLifetime);
@@ -147,11 +146,7 @@ static void __lmk_uv_request_finish(lmk_UvRequest* request, int status, ssize_t 
     if (waiter) lmk_runtime_enqueue(runtime, waiter);
 }
 
-static void __lmk_uv_handle_init_base(lmk_UvHandleBase* base, lmk_Lifetime* lifetime, lmk_Thread* thread, lmk_Context parentContext, uv_handle_t* handle) {
-    memset(base, 0, sizeof(lmk_UvHandleBase));
-    base->thread = thread;
-    base->runtime = is_not_undefined(thread) ? thread->runtime : null;
-    base->context = parentContext;
+static void __lmk_uv_handle_init_base(lmk_UvHandleBase* base, lmk_Lifetime* lifetime, lmk_Context parentContext, uv_handle_t* handle) {
     base->lifetime = lifetime;
     base->handle = handle;
     atomic_init(&base->open, true);
@@ -389,15 +384,14 @@ int lmk_uv_timer_start(lmk_UvTimer *timer, uint64_t delay, uint64_t repeat) {
         return UV_EBUSY;
     lmk_uv_timer_stop(timer);
     timer->ticks = timer->delivered = 0;
-    uv_update_time(timer->base.runtime->loop);
+    uv_update_time(timer->handle.loop);
     int status = uv_timer_start(&timer->handle, on_tick, delay, repeat);
     uv_unref(timer->base.handle);
     return status;
 }
 
-lmk_UvRequest *lmk_uv_timer_next(lmk_TaskScope scope, lmk_UvTimer *timer) {
-    lmk_UvRequest *req = __lmk_uv_request_new(scope.lifetime, scope.thread->runtime,
-        scope.task, scope.context, lmk_UvRequestTick);
+/* The request already carries its submitting runtime and lifetime pins. */
+static lmk_UvRequest *wait_for_tick(lmk_UvTimer *timer, lmk_UvRequest *req) {
     if (!timer || !atomic_load(&timer->base.open) || atomic_load(&timer->base.closing)) {
         __lmk_uv_request_finish(req, UV_EBADF, 0);
     } else if (timer->base.pendingEvent) {
@@ -413,6 +407,11 @@ lmk_UvRequest *lmk_uv_timer_next(lmk_TaskScope scope, lmk_UvTimer *timer) {
         uv_ref(timer->base.handle);
     }
     return req;
+}
+
+lmk_UvRequest *lmk_uv_timer_next(lmk_TaskScope scope, lmk_UvTimer *timer) {
+    return wait_for_tick(timer, __lmk_uv_request_new(scope.lifetime, scope.thread->runtime,
+        scope.task, scope.context, lmk_UvRequestTick));
 }
 
 static void __lmk_uv_on_timer(uv_timer_t* handle) {
@@ -571,8 +570,7 @@ void* lmk_uv_request_pointer(lmk_UvRequest* request) {
 
 lmk_UvTcp* lmk_uv_tcp_new(lmk_Lifetime* lifetime, lmk_Thread* thread, lmk_Context parentContext) {
     lmk_UvTcp* tcp = lmk_chunk_alloc(lifetime, sizeof(lmk_UvTcp), lmk_TypeStream);
-    memset(tcp, 0, sizeof(lmk_UvTcp));
-    __lmk_uv_handle_init_base(&tcp->base, lifetime, thread, parentContext, (uv_handle_t*)&tcp->handle);
+    __lmk_uv_handle_init_base(&tcp->base, lifetime, parentContext, (uv_handle_t*)&tcp->handle);
     if (uv_tcp_init(thread->eventLoop, &tcp->handle) < 0) {
         atomic_store_explicit(&tcp->base.open, false, memory_order_release);
         __lmk_uv_unpin_context(lifetime, parentContext.staticLifetime, parentContext.localLifetime, parentContext.objectLifetime);
@@ -619,8 +617,7 @@ lmk_UvUdp* lmk_uv_udp_new(lmk_Lifetime* lifetime, lmk_Thread* thread, lmk_Contex
 lmk_UvUdp* lmk_uv_udp_new_ex(lmk_Lifetime* lifetime, lmk_Thread* thread, lmk_Context parentContext,
                              unsigned family, int *status) {
     lmk_UvUdp* udp = (lmk_UvUdp*)lmk_chunk_alloc(lifetime, sizeof(lmk_UvUdp), lmk_TypeStream);
-    memset(udp, 0, sizeof(lmk_UvUdp));
-    __lmk_uv_handle_init_base(&udp->base, lifetime, thread, parentContext, (uv_handle_t*)&udp->handle);
+    __lmk_uv_handle_init_base(&udp->base, lifetime, parentContext, (uv_handle_t*)&udp->handle);
     *status = uv_udp_init_ex(thread->eventLoop, &udp->handle, family);
     if (*status < 0) {
         atomic_store_explicit(&udp->base.open, false, memory_order_release);
@@ -668,8 +665,7 @@ lmk_UvRequest* lmk_uv_udp_recv(lmk_Lifetime* lifetime, lmk_Runtime* runtime, lmk
 
 lmk_UvPipe* lmk_uv_pipe_new(lmk_Lifetime* lifetime, lmk_Thread* thread, lmk_Context parentContext, int ipc) {
     lmk_UvPipe* pipe = (lmk_UvPipe*)lmk_chunk_alloc(lifetime, sizeof(lmk_UvPipe), lmk_TypeStream);
-    memset(pipe, 0, sizeof(lmk_UvPipe));
-    __lmk_uv_handle_init_base(&pipe->base, lifetime, thread, parentContext, (uv_handle_t*)&pipe->handle);
+    __lmk_uv_handle_init_base(&pipe->base, lifetime, parentContext, (uv_handle_t*)&pipe->handle);
     if (uv_pipe_init(thread->eventLoop, &pipe->handle, ipc) < 0) {
         atomic_store_explicit(&pipe->base.open, false, memory_order_release);
         __lmk_uv_unpin_context(lifetime, parentContext.staticLifetime, parentContext.localLifetime, parentContext.objectLifetime);
@@ -718,8 +714,7 @@ lmk_UvRequest* lmk_uv_pipe_accept(lmk_Lifetime* lifetime, lmk_Runtime* runtime, 
 
 lmk_UvTty* lmk_uv_tty_new(lmk_Lifetime* lifetime, lmk_Thread* thread, lmk_Context parentContext, uv_file fd, int readable) {
     lmk_UvTty* tty = (lmk_UvTty*)lmk_chunk_alloc(lifetime, sizeof(lmk_UvTty), lmk_TypeStream);
-    memset(tty, 0, sizeof(lmk_UvTty));
-    __lmk_uv_handle_init_base(&tty->base, lifetime, thread, parentContext, (uv_handle_t*)&tty->handle);
+    __lmk_uv_handle_init_base(&tty->base, lifetime, parentContext, (uv_handle_t*)&tty->handle);
     if (uv_tty_init(thread->eventLoop, &tty->handle, fd, readable) < 0) {
         atomic_store_explicit(&tty->base.open, false, memory_order_release);
         __lmk_uv_unpin_context(lifetime, parentContext.staticLifetime, parentContext.localLifetime, parentContext.objectLifetime);
@@ -774,8 +769,6 @@ lmk_LandmarkTTYStream* lmk_tty_stream_acquire(lmk_Thread* thread, uv_file fd, in
     memset(stream, 0, sizeof(lmk_LandmarkTTYStream));
     stream->thread = thread;
     stream->fd = fd;
-    stream->readable = readable;
-    stream->exclusiveAccess = exclusiveAccess;
     atomic_init(&stream->refCount, 1);
     atomic_init(&stream->open, false);
     atomic_init(&stream->closing, false);
@@ -985,8 +978,7 @@ int lmk_uv_fs_scandir_next(lmk_UvRequest* request, uv_dirent_t* entry) {
 
 lmk_UvTimer* lmk_uv_timer_new(lmk_Lifetime* lifetime, lmk_Thread* thread, lmk_Context parentContext) {
     lmk_UvTimer* timer = (lmk_UvTimer*)lmk_chunk_alloc(lifetime, sizeof(lmk_UvTimer), lmk_TypeRunnable);
-    memset(timer, 0, sizeof(lmk_UvTimer));
-    __lmk_uv_handle_init_base(&timer->base, lifetime, thread, parentContext, (uv_handle_t*)&timer->handle);
+    __lmk_uv_handle_init_base(&timer->base, lifetime, parentContext, (uv_handle_t*)&timer->handle);
     if (uv_timer_init(thread->eventLoop, &timer->handle) < 0) {
         atomic_store_explicit(&timer->base.open, false, memory_order_release);
         __lmk_uv_unpin_context(lifetime, parentContext.staticLifetime, parentContext.localLifetime, parentContext.objectLifetime);
@@ -999,20 +991,17 @@ lmk_UvRequest* lmk_uv_timer_wait(lmk_Lifetime* lifetime, lmk_Runtime* runtime, l
     int status = !timer || !atomic_load(&timer->base.open) || atomic_load(&timer->base.closing)
         ? UV_EBADF : timer->base.pendingEvent ? UV_EBUSY : 0;
     if (!status && repeat) status = lmk_uv_timer_start(timer, timeout, repeat);
+    lmk_UvRequest *request = __lmk_uv_request_new(lifetime, runtime, task, parentContext,
+        repeat ? lmk_UvRequestTick : lmk_UvRequestTimer);
     if (status) {
-        lmk_UvRequest *failed = __lmk_uv_request_new(lifetime, runtime, task, parentContext,
-            repeat ? lmk_UvRequestTick : lmk_UvRequestTimer);
-        __lmk_uv_request_finish(failed, status, 0);
-        return failed;
+        __lmk_uv_request_finish(request, status, 0);
+        return request;
     }
-    if (repeat) {
-        return lmk_uv_timer_next(lmk_task_scope(lifetime, timer->base.thread, parentContext, task), timer);
-    }
-    lmk_UvRequest* request = __lmk_uv_request_new(lifetime, runtime, task, parentContext, lmk_UvRequestTimer);
+    if (repeat) return wait_for_tick(timer, request);
     request->handleOwner = &timer->base;
     timer->base.pendingEvent = request;
     /* Account for time spent running the submitting task before arming. */
-    uv_update_time(timer->base.runtime->loop);
+    uv_update_time(timer->handle.loop);
     uv_ref(timer->base.handle);
     status = uv_timer_start(&timer->handle, __lmk_uv_on_timer, timeout, 0);
     if (status < 0) {
@@ -1048,8 +1037,7 @@ lmk_UvRequest* landmark_task_sleep_scope(lmk_TaskScope scope, uint64_t ms) {
 
 lmk_UvSignal* lmk_uv_signal_new(lmk_Lifetime* lifetime, lmk_Thread* thread, lmk_Context parentContext) {
     lmk_UvSignal* signalHandle = lmk_chunk_alloc(lifetime, sizeof(lmk_UvSignal), lmk_TypeRunnable);
-    memset(signalHandle, 0, sizeof(lmk_UvSignal));
-    __lmk_uv_handle_init_base(&signalHandle->base, lifetime, thread, parentContext, (uv_handle_t*)&signalHandle->handle);
+    __lmk_uv_handle_init_base(&signalHandle->base, lifetime, parentContext, (uv_handle_t*)&signalHandle->handle);
     if (uv_signal_init(thread->eventLoop, &signalHandle->handle) < 0) {
         atomic_store_explicit(&signalHandle->base.open, false, memory_order_release);
         __lmk_uv_unpin_context(lifetime, parentContext.staticLifetime, parentContext.localLifetime, parentContext.objectLifetime);
@@ -1078,8 +1066,7 @@ int lmk_uv_signal_stop(lmk_UvSignal* signalHandle) {
 
 lmk_UvFsEvent* lmk_uv_fs_event_new(lmk_Lifetime* lifetime, lmk_Thread* thread, lmk_Context parentContext) {
     lmk_UvFsEvent* eventHandle = (lmk_UvFsEvent*)lmk_chunk_alloc(lifetime, sizeof(lmk_UvFsEvent), lmk_TypeRunnable);
-    memset(eventHandle, 0, sizeof(lmk_UvFsEvent));
-    __lmk_uv_handle_init_base(&eventHandle->base, lifetime, thread, parentContext, (uv_handle_t*)&eventHandle->handle);
+    __lmk_uv_handle_init_base(&eventHandle->base, lifetime, parentContext, (uv_handle_t*)&eventHandle->handle);
     if (uv_fs_event_init(thread->eventLoop, &eventHandle->handle) < 0) {
         atomic_store_explicit(&eventHandle->base.open, false, memory_order_release);
         __lmk_uv_unpin_context(lifetime, parentContext.staticLifetime, parentContext.localLifetime, parentContext.objectLifetime);
@@ -1108,8 +1095,7 @@ int lmk_uv_fs_event_stop(lmk_UvFsEvent* eventHandle) {
 
 lmk_UvFsPoll* lmk_uv_fs_poll_new(lmk_Lifetime* lifetime, lmk_Thread* thread, lmk_Context parentContext) {
     lmk_UvFsPoll* pollHandle = (lmk_UvFsPoll*)lmk_chunk_alloc(lifetime, sizeof(lmk_UvFsPoll), lmk_TypeRunnable);
-    memset(pollHandle, 0, sizeof(lmk_UvFsPoll));
-    __lmk_uv_handle_init_base(&pollHandle->base, lifetime, thread, parentContext, (uv_handle_t*)&pollHandle->handle);
+    __lmk_uv_handle_init_base(&pollHandle->base, lifetime, parentContext, (uv_handle_t*)&pollHandle->handle);
     if (uv_fs_poll_init(thread->eventLoop, &pollHandle->handle) < 0) {
         atomic_store_explicit(&pollHandle->base.open, false, memory_order_release);
         __lmk_uv_unpin_context(lifetime, parentContext.staticLifetime, parentContext.localLifetime, parentContext.objectLifetime);
@@ -1222,18 +1208,10 @@ lmk_UvRequest* lmk_uv_stdin_read(lmk_Lifetime* lifetime, lmk_Runtime* runtime,
     lmk_UvHandleBase* base =
         (lmk_UvHandleBase*)lmk_chunk_alloc(lifetime, sizeof(lmk_UvHandleBase),
                                              lmk_TypeStream);
-    memset(base, 0, sizeof(lmk_UvHandleBase));
-    base->runtime = is_not_undefined(runtime) ? runtime
-                    : (is_not_undefined(task) ? task->runtime : null);
-    base->thread   = owner;
-    base->context  = parentContext;
     base->lifetime = lifetime;
     base->handle   = (uv_handle_t*)stdin_handle;
     atomic_init(&base->open, true);
     atomic_init(&base->closing, false);
-    base->staticLifetime = null;
-    base->localLifetime = null;
-    base->objectLifetime = null;
 
     /* Build the request. */
     request->handleOwner = base;

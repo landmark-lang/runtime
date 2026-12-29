@@ -28,7 +28,6 @@
 
 typedef struct __lmk_TaskPoolBlock {
     lmk_Task* tasks;
-    size_t count;
     struct __lmk_TaskPoolBlock* next;
 } lmk_TaskPoolBlock;
 
@@ -327,7 +326,6 @@ static void __lmk_task_pool_expand(void) {
         lmk_runtime_panic($mainThread, __lmk_string_new("Unable to allocate task pool block metadata.", 44, false));
     }
 
-    block->count = $taskPoolBlockSize;
     block->tasks = (lmk_Task*)lmk_libc_malloc(totalSize);
     if (is_undefined(block->tasks)) {
         lmk_libc_free(block);
@@ -336,7 +334,7 @@ static void __lmk_task_pool_expand(void) {
     block->next = $taskPoolBlocks;
     $taskPoolBlocks = block;
 
-    for (size_t i = 0; i < block->count; i++) {
+    for (size_t i = 0; i < $taskPoolBlockSize; i++) {
         lmk_Task* task = &block->tasks[i];
         memset(task, 0, sizeof(lmk_Task));
         task->next = $taskPoolFree;
@@ -436,7 +434,6 @@ static void __lmk_runtime_prepare_task_context(lmk_Runtime* runtime, lmk_Task* t
         if (task->stackMapping==MAP_FAILED) abort();
         task->stack=(uint8_t*)task->stackMapping+page;
         if (mprotect(task->stack,task->stackSize,PROT_READ|PROT_WRITE)) abort();
-        runtime->schedulerState.stackMappings++;
         runtime->schedulerState.stackBytes += task->stackMappingSize;
     }
     if (getcontext(&task->context) < 0) abort();
@@ -502,10 +499,9 @@ static void* __lmk_runtime_invoke_offload_worker(lmk_OffloadRequest* work) {
 
 static void __lmk_runtime_scheduler_tick(uv_idle_t* handle) {
     lmk_Runtime* runtime = (lmk_Runtime*)handle->data;
-    runtime->schedulerState.executionBudgetUsed = 0;
     runtime->schedulerState.turnStart = uv_hrtime();
 
-    while (likely(runtime->schedulerState.executionBudgetUsed < runtime->schedulerState.executionBudget)) {
+    for (size_t dispatched = 0; dispatched < runtime->schedulerState.executionBudget; ++dispatched) {
         lmk_Task* task = null;
 
         LMK_BENCH_BEGIN(dequeueStart);
@@ -530,7 +526,6 @@ static void __lmk_runtime_scheduler_tick(uv_idle_t* handle) {
         task->runtime = runtime;
         task->state = lmk_TaskRunning;
         runtime->schedulerState.currentTask = task;
-        runtime->schedulerState.executionBudgetUsed += 1;
 
         size_t queueDepth = lmk_runtime_task_load(runtime) + 1;
         if (queueDepth == 1 && !task->resumable && !task->contextInitialized) {
@@ -568,7 +563,7 @@ static void __lmk_runtime_execute_work(uv_work_t* req) {
 
 static void __lmk_runtime_after_work(uv_work_t* req, int status) {
     lmk_OffloadRequest* work = (lmk_OffloadRequest*)req->data;
-    work->status = status;
+    (void)status;
     if (is_not_undefined(work->complete)) {
         work->complete(work->task, work->result);
     }
@@ -651,7 +646,6 @@ void lmk_task_release(lmk_Task* task) {
     __lmk_task_pool_ensure_lock();
     if (is_not_undefined(task->stack)) {
         if (task->stackMapping) {
-            task->runtime->schedulerState.stackMappings--;
             task->runtime->schedulerState.stackBytes -= task->stackMappingSize;
             munmap(task->stackMapping, task->stackMappingSize);
         }

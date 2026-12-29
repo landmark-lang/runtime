@@ -522,6 +522,8 @@ lm_IO *lm_tcp_accept_session(lm_IO *const *self);
 int64_t lm_tcp_read_until(lm_IO *const *self, lmk_Array bytes, int64_t start, int64_t deadline);
 int64_t lm_tcp_write_until(lm_IO *const *self, lmk_String data, int64_t deadline);
 void lm_tcp_shutdown_until(lm_IO *const *self, int64_t deadline);
+/* Terminal operation for a protocol that owns both directions of the socket. */
+void lm_tcp_finish_session(lm_IO *const *self, int64_t deadline);
 lm_Task *lm_stream_read(lm_IO *const *self, int64_t capacity);
 lm_Task *lm_stream_write(lm_IO *const *self, lmk_String data);
 lm_Task *lm_stream_shutdown(lm_IO *const *self);
