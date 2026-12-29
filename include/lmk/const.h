@@ -353,9 +353,11 @@ typedef struct __lmk_Arena {
     size_t size;
 
     /**
-     * The data allocated by this arena.
+     * Backing memory is materialized on the first allocation in this segment.
      */
     uint8_t* data;
+    /* Standalone native arenas have no owner and are never indexed. */
+    struct __lmk_Lifetime *owner;
 } lmk_Arena;
 
 /**
@@ -832,6 +834,16 @@ typedef struct LMK_CACHE_ALIGNED __lmk_Runtime {
     bool isolated;
     bool initializingGlobals;
     struct lm_Task *producers;
+    /* Completed resumable callbacks only. Their saved contexts point into
+     * these exact task records and resume on this loop's scheduler. */
+    lmk_Task *idleCoroutines;
+    size_t idleCoroutineCount;
+    /* Native request scratch space cannot escape into a Landmark result. */
+    lmk_Lifetime *idleScratch[64];
+    size_t idleScratchCount;
+    /* Inactive timers are loop-affine and may be reused after a waiter returns. */
+    struct lm_StreamDeadline *idleDeadlines[64];
+    size_t idleDeadlineCount;
 } lmk_Runtime;
 
 typedef struct __lmk_IoBuffer {
@@ -866,6 +878,8 @@ typedef struct __lmk_UvRequest {
     ssize_t result;
     void* pointerResult;
     void* userData;
+    /* Only exclusive stream owners can abort a queued write by closing it. */
+    void (*abortStream)(void *);
     lmk_IoBuffer* buffer;
     lmk_LandmarkTTYStream* ttyStream;
     struct __lmk_UvHandleBase* handleOwner;

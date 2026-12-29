@@ -34,6 +34,11 @@ void lm_region_retain(lmk_Lifetime *);
 void lm_region_release(lmk_Lifetime *);
 void lm_region_depend(lmk_Lifetime *owner, lmk_Lifetime *target);
 void lm_region_hold(lmk_Lifetime *owner, const void *ptr);
+/* Register a backing segment on the owner loop before publishing its first chunk. */
+void lm_index_arena(lmk_Lifetime *, lmk_Arena *);
+/* Recycle raw backing storage only after lifetime teardown. */
+void *lm_take_segment(size_t capacity);
+void lm_return_segment(lmk_Arena *arena);
 void lm_region_grew(lmk_Lifetime *, size_t);
 void lm_region_shutdown(void);
 void lm_region_start(void);

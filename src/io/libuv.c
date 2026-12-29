@@ -1302,6 +1302,9 @@ void lmk_uv_request_cancel(lmk_UvRequest* request) {
         return;
     case lmk_UvRequestWrite:
     case lmk_UvRequestShutdown:
+        /* The actual completion still owns the borrowed bytes and wakeup. */
+        if (request->abortStream) request->abortStream(request->userData);
+        return;
     case lmk_UvRequestUdpSend:
         return;
     case lmk_UvRequestStreamRead:

@@ -14,6 +14,12 @@ typedef struct lm_Trace {
 void lm_trace_enter(lm_Trace *, const char *, const char *, size_t, size_t);
 void lm_trace_leave(lm_Trace *);
 void lm_trace_at(size_t line, size_t column);
+/* Generated statements already know their own stack frame. It stays at the
+ * same address across suspension. Native code can still use lm_trace_at. */
+static inline void lm_trace_position(lm_Trace *frame, size_t line, size_t column) {
+  frame->line = line;
+  frame->column = column;
+}
 lmk_String lm_stack_trace(lmk_String prefix);
 #define LM_TRACE(function, file, line, column)                                 \
   lm_Trace frame __attribute__((cleanup(lm_trace_leave))) = {0};               \

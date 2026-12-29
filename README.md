@@ -70,11 +70,19 @@ The implementation is in `src/task/result.c`. The test in `tests/tasks.c` exerci
 
 ### Cancellable I/O objects
 
-The Landmark bindings use `lm_spawn` for each operation and `lm_wait_request` to suspend only when submission succeeds asynchronously. Submit with a null task when using this helper. Immediate errors return directly. The completion callback owns the single wakeup after a task parks. Native state-machine callers that pass a task during submission already have their own wakeup path.
+Task-returning I/O bindings use `lm_spawn` for each operation and `lm_wait_request` to suspend only when submission succeeds asynchronously. Submit with a null task when using this helper. Immediate errors return directly. The completion callback owns the single wakeup after a task parks. Native state-machine callers that pass a task during submission already have their own wakeup path.
 
-The owner loop tracks open files and handles. Socket and pipe copies share close state. Listeners hold a loop reference while accepting. Files serialize access to the descriptor, including close. Native read and write buffers belong to a temporary lifetime. Results are copied out before that lifetime is released.
+The owner loop tracks open files and handles. Socket and pipe copies share close state. Listeners hold a loop reference while accepting. Files serialize access to the descriptor, including close. For these tasks, native read and write buffers belong to a temporary lifetime. Results are copied out before that lifetime is released.
 
 `lm_task_cancel` detaches a waiter, stops a subscription or requests cancellation from libuv. When a worker or write cannot stop immediately, its original callback still owns the request. The producer publishes cancellation only after returning through cleanup. Generated code uses `lm_await_into` for typed waits and `lm_task_observe` for outcome views. A recoverable I/O failure retains its libuv name and message.
+
+### Exclusive TCP sessions
+
+The HTTP accept loop calls `acceptSession` after acquiring a permit. It waits on the native accept request directly and allocates the accepted socket in the session lifetime. Cancelling an unfinished accept withdraws its candidate and leaves the listener available to its owner.
+
+A plain HTTP session processes one exchange at a time. Its `TimedStream` methods can park the session itself because no other operation owns the buffer. Reads fill the unused suffix of the connection buffer. A write tries `uv_try_write` first and queues only the remaining bytes. TLS sessions keep using their record reader, encrypted writer and close notification.
+
+Each pending plain TCP operation borrows one loop-local timer. The reader supplies the same absolute monotonic deadline on every refill. A completed request wins over a late timer callback. On timeout or cancellation, a read detaches its subscription. A queued write or shutdown on an exclusive session closes the socket to force completion. The real callback still owns the wakeup, so the waiting frame keeps its buffers live through cleanup. The loop caches up to 64 inactive deadline timers and closes them at shutdown.
 
 ### Reusable timers and event subscriptions
 
@@ -197,6 +205,12 @@ Receiver ownership is resolved lazily when a method uses `__object` or a storage
 
 A task retains the submission arena while queued and running. A separate native scratch arena holds libuv request state until the last callback finishes. Idle I/O objects close when their arena retires. An explicit close remains useful for observing errors and releasing descriptors early.
 
+An empty arena records its capacity and acquires its backing memory on first use. The allocator zeroes each chunk before returning it. After a TCP accept, stream read, write or shutdown completes, the loop can reuse up to 64 unpinned scratch arenas of at most 64 KiB each. Arenas with additional segments or pending destructors take the ordinary retirement path. The scratch pool holds no application lifetimes.
+
+Once a lifetime leaves the address index and its destructors have run, its worker can reuse the raw backing block. Each thread with a static lifetime holds at most 32 blocks of the default 12 KiB size. A new allocation clears the entire chunk, including its header and padding, before publishing it. Retiring the static lifetime releases these blocks. Cached storage has no live lifetime or reference count.
+
+Each loop can cache up to 128 completed resumable tasks with their guarded stacks, up to 32 MiB of usable stack space. A parked task retains its own live call frames. A completed callback returns to a trampoline before the scheduler clears the task's state and caches it. The saved context stays at the same address on the same loop. Shutdown releases the cached tasks, timers and scratch arenas.
+
 Set `LMK_ARENA_SIZE=1024` to exercise growth. Set `LMK_ARENA_STATS=1` to report automatic lifetime counts and reserved capacity after global cleanup. The default first block is 12 KiB.
 
 - Request structs and I/O buffers are allocated through `lmk_chunk_alloc(...)`, so they remain arena-backed.
@@ -228,7 +242,7 @@ Arena traversal uses the same padded allocation span (`lmk_chunk_allocation_span
 
 ### Per-Lifetime Range Ledger
 
-Each `lmk_Lifetime` now maintains a sorted range ledger — a pair of `uintptr_t[]` arrays (`rangeStarts` / `rangeEnds`) allocated independently of the arena so that the ledger is never affected by arena growth.  Every `lmk_chunk_alloc` call inserts the chunk's half-open user-data interval `[start, start+size)` into the ledger in O(log N) time via binary-search insertion, and every move/remove/deallocation path removes or transfers the same interval so the ledger never goes stale.
+Each `lmk_Lifetime` maintains sorted arrays of payload addresses (`rangeStarts` and `rangeEnds`). Every `lmk_chunk_alloc` records a half-open interval `[start, start+size)`. Binary search locates the insertion point in O(log N) time. Insertion and removal can shift O(N) entries.
 
 Lifetime teardown unregisters the ledger, frees the arena blocks and releases the ledger arrays.
 
@@ -242,17 +256,9 @@ uint8_t ok = lmk_lifetime_contains(lifetime, ptr, /*allowSubChunk=*/0);
 uint8_t ok = lmk_lifetime_contains(lifetime, ptr, /*allowSubChunk=*/1);
 ```
 
-The implementation performs an O(log N) binary search and returns in nanoseconds regardless of how many chunks the lifetime holds.
+### Thread-local address lookup
 
-### Global Sub-Chunk Resolution
-
-Exact header validation is still the fast path, but it is no longer the only path.  If a pointer lands inside a valid chunk — for example because:
-
-- libuv returned a `uv_buf_t.base` that does not exactly equal the original allocation base
-- reflection returned a field pointer inside an object allocation
-- parser/string code passed around a sliced fat-pointer
-
-the runtime now falls back to the lifetime ledgers to resolve that interior pointer back to the root chunk before validating, freeing, or moving it.  This keeps the magic-byte check authoritative while making pointer slicing safe across TCP, UDP, FS, TTY, and reflection flows.
+The owning thread indexes live arena segments by base address. For an interior pointer, `lmk_alloc_resolve_storage` first finds a candidate segment by binary search and then checks the owner's payload ledger. Addresses outside the local index can still belong to the thread's static lifetime, which has its own ledger. A lookup reads a chunk header only after confirming that the address lies in a recorded payload. The index excludes foreign loops and removes every segment before teardown.
 
 ### Hierarchical Bottom-Up Validation
 

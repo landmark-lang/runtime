@@ -13,10 +13,13 @@ void* lmk_chunk_alloc(lmk_Lifetime* lifetime, size_t size, int type) {
 
     if (is_undefined(lifetime->arena)) {
         lifetime->arena = lmk_arena_new(LMK_ARENA_CAPACITY);
+        lifetime->arena->owner = lifetime;
     }
     lmk_Arena *last=lifetime->arena->last;
     lmk_Chunk* chunk = lmk_arena_allocChunk(lifetime->arena, size ? size : 1, type);
-    if (last!=lifetime->arena->last)lm_region_grew(lifetime,lifetime->arena->last->capacity);
+    if (last != lifetime->arena->last) {
+        lm_region_grew(lifetime, lifetime->arena->last->capacity);
+    }
     size=chunk->$size;
 
     // This is fine.

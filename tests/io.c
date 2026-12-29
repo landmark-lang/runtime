@@ -41,6 +41,99 @@ static void check_workers(void) {
     }
 }
 
+/* Consume a recoverable failure before the next operation on the same task. */
+static void expect_code(const char *code) {
+    assert(lm_failure_pending());
+    lmk_String actual = lm_take_failure()->code;
+    assert(actual.length == strlen(code) && !memcmp(actual.data, code, actual.length));
+}
+
+/* Cancelling the waiter must withdraw its candidate, leaving the listener
+ * available for the next connection. */
+static void parked_accept(void *capture, void *out) {
+    *(lm_IO **)out = lm_tcp_accept_session(capture);
+}
+
+/* Stack storage stays borrowed until cancellation stops the subscription. */
+static void parked_read(void *capture, void *out) {
+    char bytes[4] = "abc";
+    lmk_Array buffer = {.data = bytes, .width = 1, .length = sizeof bytes};
+    *(int64_t *)out = lm_tcp_read_until(capture, buffer, 2, lm_monotonic_ms() + 5000);
+    assert(!memcmp(bytes, "abc", 4));
+}
+
+typedef struct {
+    lm_IO *socket;
+    lmk_String data;
+} PendingWrite;
+
+static void queued_write(void *capture, void *out) {
+    PendingWrite *write = capture;
+    *(int64_t *)out = lm_tcp_write_until(&write->socket, write->data, lm_monotonic_ms() + 5000);
+}
+
+/* Force a short write, then exercise both successful draining and abort.
+ * No pending callback may reference the stack after a cancelled task exits. */
+static void check_timed_tcp(void) {
+    lmk_String host = lm_text("127.0.0.1", 9);
+    lm_IO *listener = await_object(lm_tcp_listen(host, 0, 8));
+    int64_t port = lm_io_local_port(&listener);
+    lm_Task *pending = lm_spawn(parked_accept, &listener, sizeof(lm_IO *));
+    lm_yield();
+    assert(lm_task_cancel(&pending));
+    assert(lm_await_discard(pending) == LM_AWAIT_TARGET_CANCELLED);
+    static char payload[2 * 1024 * 1024];
+    for (size_t i = 0; i < sizeof payload; i++) payload[i] = (char)(i % 251);
+    lmk_String data = lm_text(payload, sizeof payload);
+    for (int trial = 0; trial < 3; trial++) {
+        lm_Task *connecting = lm_tcp_connect(host, port);
+        lm_IO *socket = lm_tcp_accept_session(&listener);
+        lm_IO *peer = await_object(connecting);
+        lm_socket_send_buffer(&socket, 8192);
+        PendingWrite write = {socket, data};
+        if (trial == 2) {
+            assert(!lm_tcp_write_until(&socket, data, lm_monotonic_ms() + 20));
+            expect_code("ETIMEDOUT");
+        } else {
+            char bytes[16384] = "xy";
+            lmk_Array buffer = {.data = bytes, .length = sizeof bytes, .width = 1};
+            assert(!lm_tcp_read_until(&socket, buffer, 2, lm_monotonic_ms() + 5));
+            expect_code("ETIMEDOUT");
+            lm_Task *read = lm_spawn(parked_read, &socket, sizeof(int64_t));
+            lm_yield();
+            assert(lm_task_cancel(&read));
+            assert(lm_await_discard(read) == LM_AWAIT_TARGET_CANCELLED);
+            // Both prior reads left the same connection usable.
+            int64_t deadline = lm_monotonic_ms() + 5000;
+            assert(lm_tcp_write_until(&peer, lm_text("z", 1), deadline) == 1);
+            assert(lm_tcp_read_until(&socket, buffer, 2, deadline) == 1);
+            assert(!memcmp(bytes, "xyz", 3));
+            lm_Task *writer = lm_spawn(queued_write, &write, sizeof(int64_t));
+            lm_yield();
+            assert(!lm_task_completed(&writer));
+            if (trial == 1) {
+                assert(lm_task_cancel(&writer));
+                assert(lm_await_discard(writer) == LM_AWAIT_TARGET_CANCELLED);
+            } else {
+                size_t offset = 0;
+                while (offset < sizeof payload) {
+                    int64_t count = lm_tcp_read_until(&peer, buffer, 0, deadline);
+                    assert(count > 0 && (size_t)count <= sizeof payload - offset);
+                    assert(!memcmp(bytes, payload + offset, (size_t)count));
+                    offset += (size_t)count;
+                }
+                assert(*(const int64_t *)lm_await(writer, sizeof(int64_t)) == sizeof payload);
+                lm_tcp_shutdown_until(&socket, deadline);
+                assert(!lm_tcp_read_until(&peer, buffer, 0, deadline));
+                assert(!lm_failure_pending());
+            }
+        }
+        lm_io_close(&socket);
+        lm_io_close(&peer);
+    }
+    lm_io_close(&listener);
+}
+
 void lmk_main(lmk_Environment *env) {
     lm_Task *self = lm_spawn(self_cancel, &self, sizeof(int));
     assert(lm_await_discard(self) == LM_AWAIT_TARGET_CANCELLED);
@@ -80,5 +173,6 @@ void lmk_main(lmk_Environment *env) {
     assert(data->length == 3 && memcmp(data->data, "a\0b", 3) == 0);
     lm_await(lm_file_close(&file), sizeof(uint8_t));
     check_workers();
+    check_timed_tcp();
     assert(env->thread->runtime->schedulerState.pendingResults == 0);
 }

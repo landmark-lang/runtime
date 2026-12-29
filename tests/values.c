@@ -5,6 +5,17 @@
 void lmk_main(lmk_Environment *env) {
   assert(env && env->argc && env->argv[env->argc] == NULL);
   assert(((uintptr_t)env->thread->runtime % _Alignof(lmk_Runtime)) == 0);
+  // An incomplete delimiter must never match outside the requested span.
+  char raw[] = "HoSt\r\n\r\nnext";
+  lmk_Array bytes = {.data = raw, .length = sizeof raw - 1, .width = 1};
+  lmk_String marker = lm_text("\r\n\r\n", 4);
+  assert(lm_bytes_find(bytes, 0, 7, marker) == -1);
+  assert(lm_bytes_find(bytes, 2, 8, marker) == 4);
+  assert(lm_bytes_find(bytes, 5, 12, marker) == -1);
+  assert(lm_bytes_equal_ascii(bytes, 0, 4, lm_text("host", 4)));
+  assert(!lm_bytes_equal_ascii(bytes, 0, 4, lm_text("post", 4)));
+  lm_bytes_compact(bytes, 4, 12);
+  assert(!memcmp(raw, "\r\n\r\nnext", 8));
   assert(!lm_valid(NULL, 1));
   assert(lmk_table_typeOf(NULL).id == lmk_TypeUnsafeAny);
   lmk_table_init(72);

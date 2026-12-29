@@ -1,4 +1,4 @@
-#include <lmk/const.h>
+#include <lmk/region.h>
 #include <string.h>
 #include <strings.h>
 #include <stddef.h>
@@ -10,7 +10,8 @@ lmk_Arena *lmk_arena_new(size_t capacity) {
     arena->size = 0;
     arena->next = null;
     arena->last = null;
-    arena->data = (uint8_t *)lmk_libc_malloc(sizeof(uint8_t) * capacity);
+    // A lifetime used only for dependency edges needs no payload storage.
+    arena->data = NULL;
     return arena;
 }
 
@@ -21,6 +22,7 @@ static lmk_Arena *lmk_arena_makeChild(lmk_Arena *parent, size_t required) {
         nextCapacity = required;
     }
     lmk_Arena *arena = lmk_arena_new(nextCapacity);
+    arena->owner = parent->owner;
 
     //? If this is the first entry...
     if (is_undefined(parent->next)) {
@@ -68,7 +70,7 @@ static void lmk_arena_destroy(lmk_Arena *arena) {
     }
 
     // Then move one.
-    lmk_libc_free(arena->data);
+    lm_return_segment(arena);
     lmk_libc_free(arena);
 }
 
@@ -79,9 +81,15 @@ lmk_Chunk *lmk_arena_allocChunk(lmk_Arena *arena, size_t size, int type) {
     // While there is still more space to be given...
     if (required > current->capacity - current->size) current=lmk_arena_makeChild(arena,required);
 
-    // Handle the memory related stuff here.
+    // Reserve the segment once, then initialize only the bytes actually
+    // handed out. This also clears reused request buffers and chunk flags.
+    if (!current->data) {
+        current->data = lm_take_segment(current->capacity);
+        if (current->owner) lm_index_arena(current->owner, current);
+    }
     uint8_t *data = &current->data[current->size];
     current->size += required;
+    memset(data, 0, required);
 
     // Modify and then build the memory here.
     lmk_Chunk *mem = (lmk_Chunk *)data;

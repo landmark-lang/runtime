@@ -4,15 +4,51 @@
 #include <strings.h>
 
 static size_t arenaSize = 0;
-static const size_t LMK_LIFETIME_REGISTRY_INITIAL_CAPACITY = 32;
 static const size_t LMK_LIFETIME_LEDGER_INITIAL_CAPACITY = 16;
-static lmk_Lifetime** lifetimeRegistry = null;
-static size_t lifetimeRegistryCount = 0;
-static size_t lifetimeRegistryCapacity = 0;
-static atomic_uchar lifetimeRegistryReady = false;
-static uv_mutex_t lifetimeRegistryLock;
 
-void __lmk_lifetime_ledger_insert(lmk_Lifetime* lifetime, uintptr_t start, uintptr_t end);
+/* Index the backing allocations of local lifetimes. Arena segments never
+ * overlap or move. A predecessor search selects at most one lifetime whose
+ * range ledger can contain an address. Only its owning thread can see it.
+ * Cross-thread jobs copy their inputs or borrow pinned handles explicitly.
+ * They must never discover ownership by walking another loop's ledgers. */
+typedef struct {
+    uintptr_t base;
+    size_t capacity;
+    lmk_Lifetime *owner;
+} ArenaRange;
+
+static _Thread_local struct {
+    ArenaRange *ranges;
+    size_t count, capacity;
+    // The legacy C thread API can append to its parent's static arena.
+    // Only the creator resolves those addresses, via its one static ledger.
+    lmk_Lifetime *root;
+    // Only default-sized storage is retained, at most 384 KiB per loop.
+    void *idle[32];
+    size_t idleCount;
+} registry;
+
+/* Short-lived call frames repeatedly request aligned backing blocks. Keep
+ * a bounded supply on the allocating thread, separate from live ranges.
+ * Every chunk, including its header and padding, is zeroed before use. */
+void *lm_take_segment(size_t capacity) {
+    if (capacity == LMK_ARENA_CAPACITY && registry.idleCount)
+        return registry.idle[--registry.idleCount];
+    void *block;
+    if (posix_memalign(&block, LMK_CACHELINE_SIZE, capacity)) abort();
+    return block;
+}
+
+/* Called only after all destructors ran and the owner left the lookup index.
+ * Do not cache unmanaged blocks or keep anything after root retirement. */
+void lm_return_segment(lmk_Arena *arena) {
+    if (registry.root && arena->owner && arena->data && arena->capacity == LMK_ARENA_CAPACITY &&
+        registry.idleCount < sizeof(registry.idle) / sizeof(registry.idle[0])) {
+        registry.idle[registry.idleCount++] = arena->data;
+    } else {
+        lmk_libc_free(arena->data);
+    }
+}
 
 static size_t getArenaSize() {
     size_t length = 512;
@@ -39,55 +75,65 @@ static size_t getArenaSize() {
 }
 
 static uv_once_t registryOnce = UV_ONCE_INIT;
-static void init_registry(void) {
-    if (uv_mutex_init(&lifetimeRegistryLock)) abort();
-    arenaSize = getArenaSize();
-    atomic_store_explicit(&lifetimeRegistryReady, true, memory_order_release);
+static void init_registry(void) { arenaSize = getArenaSize(); }
+
+/* Upper bound also gives the insertion point for a new, disjoint segment. */
+static size_t after_address(uintptr_t address) {
+    size_t lo = 0, hi = registry.count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (registry.ranges[mid].base <= address) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
 }
 
-static void __lmk_lifetime_registry_register(lmk_Lifetime* lifetime) {
-    if (is_undefined(lifetime)) {
-        return;
+void lm_index_arena(lmk_Lifetime *owner, lmk_Arena *arena) {
+    // The legacy C bootstrap borrows its parent's static lifetime. Never
+    // publish a borrowed segment in the child's address index.
+    if (owner == registry.root || (owner == __static && !registry.root)) return;
+    uv_thread_t caller = uv_thread_self();
+    if (!uv_thread_equal(&caller, &owner->ledgerOwner)) abort();
+    if (registry.count == registry.capacity) {
+        if (registry.capacity > SIZE_MAX / 2 / sizeof(ArenaRange)) abort();
+        size_t capacity = registry.capacity ? registry.capacity * 2 : 32;
+        ArenaRange *ranges = realloc(registry.ranges, capacity * sizeof(*ranges));
+        if (!ranges) abort();
+        registry.ranges = ranges;
+        registry.capacity = capacity;
     }
-
-    uv_mutex_lock(&lifetimeRegistryLock);
-
-    if (lifetimeRegistryCount >= lifetimeRegistryCapacity) {
-        size_t newCapacity = lifetimeRegistryCapacity == 0
-                           ? LMK_LIFETIME_REGISTRY_INITIAL_CAPACITY
-                           : lifetimeRegistryCapacity * 2;
-        lmk_Lifetime** resized =
-            (lmk_Lifetime**)realloc(lifetimeRegistry, newCapacity * sizeof(lmk_Lifetime*));
-        if (is_undefined(resized)) {
-            uv_mutex_unlock(&lifetimeRegistryLock);
-            lmk_runtime_panic(lifetime->thread,
-                              __lmk_string_new("Unable to grow the lifetime validation ledger registry.", 55, false));
-            return;
-        }
-        lifetimeRegistry = resized;
-        lifetimeRegistryCapacity = newCapacity;
-    }
-
-    lifetimeRegistry[lifetimeRegistryCount++] = lifetime;
-    uv_mutex_unlock(&lifetimeRegistryLock);
+    uintptr_t base = (uintptr_t)arena->data;
+    size_t pos = after_address(base);
+    ArenaRange *slot = registry.ranges + pos;
+    memmove(slot + 1, slot, (registry.count - pos) * sizeof(*slot));
+    *slot = (ArenaRange){base, arena->capacity, owner};
+    registry.count++;
 }
 
-static void __lmk_lifetime_registry_unregister(lmk_Lifetime* lifetime) {
-    if (is_undefined(lifetime) ||
-        !atomic_load_explicit(&lifetimeRegistryReady, memory_order_acquire)) {
-        return;
-    }
-
-    uv_mutex_lock(&lifetimeRegistryLock);
-    for (size_t i = 0; i < lifetimeRegistryCount; i++) {
-        if (lifetimeRegistry[i] == lifetime) {
-            lifetimeRegistry[i] = lifetimeRegistry[lifetimeRegistryCount - 1];
-            lifetimeRegistry[lifetimeRegistryCount - 1] = null;
-            lifetimeRegistryCount--;
-            break;
+/* Unpublish all segments before any destructor can re-enter the allocator.
+ * The final lifetime releases the index even on short-lived worker threads. */
+static void unindex_lifetime(lmk_Lifetime *owner) {
+    uv_thread_t caller = uv_thread_self();
+    if (!uv_thread_equal(&caller, &owner->ledgerOwner)) abort();
+    if (owner == registry.root) {
+        registry.root = NULL;
+        while (registry.idleCount) lmk_libc_free(registry.idle[--registry.idleCount]);
+    } else {
+        for (lmk_Arena *a = owner->arena; a; a = a->next) {
+            if (!a->data) continue;
+            size_t pos = after_address((uintptr_t)a->data);
+            if (!pos || registry.ranges[pos - 1].base != (uintptr_t)a->data ||
+                registry.ranges[pos - 1].owner != owner) abort();
+            memmove(registry.ranges + pos - 1, registry.ranges + pos,
+                    (registry.count - pos) * sizeof(ArenaRange));
+            registry.count--;
         }
     }
-    uv_mutex_unlock(&lifetimeRegistryLock);
+    if (!registry.count && !registry.root) {
+        free(registry.ranges);
+        registry.ranges = NULL;
+        registry.capacity = 0;
+    }
 }
 
 static int __lmk_lifetime_ledger_find_index(lmk_Lifetime* lifetime,
@@ -189,7 +235,8 @@ lmk_Lifetime* lmk_lifetime_newClass(lmk_Thread* thread, lmk_LifetimeClass klass,
     lifetime->rangeCount = 0;
     lifetime->rangeCapacity = 0;
 
-    __lmk_lifetime_registry_register(lifetime);
+    if (klass == lmk_LifetimeStatic && !registry.root) registry.root = lifetime;
+    lifetime->arena->owner = lifetime;
     return lifetime;
 }
 
@@ -274,7 +321,7 @@ void lmk_lifetime_dealloc(lmk_Lifetime* lifetime) {
         return;
     }
 
-    __lmk_lifetime_registry_unregister(lifetime);
+    unindex_lifetime(lifetime);
     atomic_store_explicit(&lifetime->alive, false, memory_order_release);
 
     //? If this was not configured to use arena allocation.
@@ -505,20 +552,14 @@ void lmk_mem_dealloc(lmk_Chunk* chunk) {
 void __lmk_lifetime_ledger_insert(lmk_Lifetime* lifetime, uintptr_t start, uintptr_t end) {
     // Grow the ledger if needed (doubling strategy, initial capacity 16).
     if (lifetime->rangeCount >= lifetime->rangeCapacity) {
+        if (lifetime->rangeCapacity > SIZE_MAX / 2 / sizeof(uintptr_t)) abort();
         size_t newCap = lifetime->rangeCapacity == 0
                       ? LMK_LIFETIME_LEDGER_INITIAL_CAPACITY
                       : lifetime->rangeCapacity * 2;
         uintptr_t* newStarts = (uintptr_t*)malloc(newCap * sizeof(uintptr_t));
         uintptr_t* newEnds = (uintptr_t*)malloc(newCap * sizeof(uintptr_t));
-        if (is_undefined(newStarts) || is_undefined(newEnds)) {
-            if (is_not_undefined(newStarts)) {
-                free(newStarts);
-            }
-            if (is_not_undefined(newEnds)) {
-                free(newEnds);
-            }
-            return;
-        }
+        // Returning an untracked allocation would bypass lifetime barriers.
+        if (!newStarts || !newEnds) abort();
         if (lifetime->rangeCount > 0) {
             memcpy(newStarts, lifetime->rangeStarts, lifetime->rangeCount * sizeof(uintptr_t));
             memcpy(newEnds, lifetime->rangeEnds, lifetime->rangeCount * sizeof(uintptr_t));
@@ -575,6 +616,8 @@ static lmk_Chunk* storage(lmk_Lifetime* lifetime, const void* ptr, uint8_t allow
 }
 
 lmk_Chunk* lmk_lifetime_resolve_chunk(lmk_Lifetime *lifetime,const void *ptr,uint8_t allowSubChunk){
+    uv_thread_t caller = uv_thread_self();
+    if (!lifetime || !uv_thread_equal(&caller, &lifetime->ledgerOwner)) return NULL;
     lmk_Chunk *c=storage(lifetime,ptr,allowSubChunk);
     return c && !c->invalidated ? c : NULL;
 }
@@ -590,29 +633,15 @@ lmk_Chunk* lmk_alloc_resolve_storage(const void* address) {
     }
 
 
-    // Never probe bytes preceding an untrusted or interior pointer.
-    if (!atomic_load_explicit(&lifetimeRegistryReady, memory_order_acquire)) {
-        return null;
+    // Never read a candidate header until the allocation ledger has
+    // verified the exact payload interval. Padding and removed chunks miss.
+    uintptr_t key = (uintptr_t)address;
+    size_t pos = after_address(key);
+    if (pos) {
+        ArenaRange range = registry.ranges[pos - 1];
+        if (key - range.base < range.capacity) return storage(range.owner, address, true);
     }
-
-    uv_thread_t caller = uv_thread_self();
-    uv_mutex_lock(&lifetimeRegistryLock);
-    for (size_t i = 0; i < lifetimeRegistryCount; i++) {
-        lmk_Lifetime* lifetime = lifetimeRegistry[i];
-        if (is_undefined(lifetime) || !uv_thread_equal(&caller, &lifetime->ledgerOwner) ||
-            !atomic_load_explicit(&lifetime->alive, memory_order_acquire)) {
-            continue;
-        }
-
-        lmk_Chunk* chunk = storage(lifetime, address, true);
-        if (is_not_undefined(chunk)) {
-            uv_mutex_unlock(&lifetimeRegistryLock);
-            return chunk;
-        }
-    }
-    uv_mutex_unlock(&lifetimeRegistryLock);
-
-    return null;
+    return registry.root ? storage(registry.root, address, true) : NULL;
 }
 
 /* ---------------------------------------------------------------------------

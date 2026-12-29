@@ -221,12 +221,40 @@ static void dispose(void *raw){
     else if(io->fd>=0)close(io->fd);
 }
 
+/* The timer outlives the request arena, including during asynchronous close.
+ * Only an armed timer borrows a request. Both callbacks run on the same loop. */
+typedef struct lm_StreamDeadline {
+    uv_timer_t timer;
+    lmk_Lifetime *arena;
+    lmk_UvRequest *request;
+    bool expired;
+} StreamDeadline;
+
+static void deadline_closed(uv_handle_t *handle) {
+    StreamDeadline *watch = handle->data;
+    lmk_lifetime_retire(watch->arena);
+}
+
+static void deadline_elapsed(uv_timer_t *timer) {
+    StreamDeadline *watch = timer->data;
+    // Completion may already have queued the waiter during the previous poll.
+    if (lmk_uv_request_is_complete(watch->request)) return;
+    watch->expired = true;
+    lmk_uv_request_cancel(watch->request);
+}
+
 /* Idle listeners are unreferenced. An outstanding accept holds a loop
  * reference until it completes, so an unused listener cannot strand main. */
 void lm_io_shutdown(lmk_Runtime *runtime) {
     while (runtime->ioObjects) {
         dispose(runtime->ioObjects);
     }
+    while (runtime->idleDeadlineCount) {
+        StreamDeadline *watch = runtime->idleDeadlines[--runtime->idleDeadlineCount];
+        uv_close((uv_handle_t *)&watch->timer, deadline_closed);
+    }
+    while (runtime->idleScratchCount)
+        lmk_lifetime_retire(runtime->idleScratch[--runtime->idleScratchCount]);
 }
 
 /* Keep each pipe in an independent native arena through uv_close. The
@@ -1127,25 +1155,180 @@ static int execute(Operation *op, lmk_TaskScope scope, void *out) {
     }
 }
 
-/* The scheduler publishes errors through TaskOutcome.Failed and catch.
- * Release scratch storage only after the callback has relinquished all pins. */
-static void perform(void *capture, void *out) {
-    lmk_Task *task = lmk_task_current();
-    lmk_Thread *thread = task->runtime->owner;
-    lmk_Lifetime *scratch = lmk_lifetime_new(thread);
+/* Stream request structs and buffers live only through their native callback.
+ * Return a small, unpinned arena to this loop after copying out the result.
+ * Handle lifetimes, large reads and requests with deferred cleanup always
+ * follow the full retirement path. Never recycle a user-visible lifetime. */
+static bool stream_scratch(int kind) {
+    return kind == TCP_ACCEPT || kind == STREAM_READ || kind == STREAM_WRITE || kind == STREAM_SHUTDOWN;
+}
+
+static void release_scratch(lmk_Runtime *rt, lmk_Lifetime *scratch, bool reusable) {
+    if (reusable && lmk_lifetime_canRelease(scratch) && !scratch->arena->next &&
+        scratch->arena->capacity <= 65536 &&
+        rt->idleScratchCount < sizeof(rt->idleScratch) / sizeof(rt->idleScratch[0])) {
+        for (lmk_Chunk *c = scratch->head; c; c = c->next) {
+            if (c->deallocator || c->valueDrop) {
+                lmk_lifetime_retire(scratch);
+                return;
+            }
+        }
+        // Forget every address before recycling storage. The allocator
+        // zeroes the full header and payload on each subsequent allocation.
+        scratch->rangeCount = scratch->length = scratch->size = 0;
+        scratch->head = scratch->tail = NULL;
+        scratch->arena->size = 0;
+        rt->idleScratch[rt->idleScratchCount++] = scratch;
+        return;
+    }
+    lmk_lifetime_retire(scratch);
+}
+
+static lmk_Lifetime *take_scratch(lmk_Runtime *rt, bool reusable) {
+    return reusable && rt->idleScratchCount
+        ? rt->idleScratch[--rt->idleScratchCount] : lmk_lifetime_new(rt->owner);
+}
+
+/* Arm before submitting I/O so setup failure cannot leave a borrowed buffer
+ * in flight. libuv uses its cached loop clock when starting relative timers. */
+static int arm_deadline(lmk_Runtime *rt, int64_t deadline, StreamDeadline **out) {
+    uv_update_time(rt->loop);
+    int64_t now = lm_monotonic_ms();
+    if (deadline <= now) return UV_ETIMEDOUT;
+    StreamDeadline *watch;
+    if (rt->idleDeadlineCount) {
+        watch = rt->idleDeadlines[--rt->idleDeadlineCount];
+    } else {
+        lmk_Lifetime *arena = lmk_lifetime_new(rt->owner);
+        watch = lmk_chunk_alloc(arena, sizeof(*watch), 0);
+        int status = uv_timer_init(rt->loop, &watch->timer);
+        if (status) {
+            lmk_lifetime_retire(arena);
+            return status;
+        }
+        watch->timer.data = watch;
+        watch->arena = arena;
+    }
+    watch->expired = false;
+    int status = uv_timer_start(&watch->timer, deadline_elapsed, (uint64_t)(deadline - now), 0);
+    if (status) uv_close((uv_handle_t *)&watch->timer, deadline_closed);
+    else *out = watch;
+    return status;
+}
+
+/* A serial protocol already has a coroutine and immediately needs the result.
+ * Park it directly. Its stack and input/output arenas remain live until the
+ * real libuv callback, even on cancellation or expiry. An exclusive write or
+ * shutdown may be aborted by closing the socket. Ordinary Task operations
+ * leave abortStream unset so shared sockets retain their existing behavior. */
+static int wait_tcp(lm_IO *io, int kind, lmk_IoBuffer *buffer, int64_t deadline) {
+    lmk_Runtime *rt = io->owner;
+    StreamDeadline *watch = NULL;
+    int status = arm_deadline(rt, deadline, &watch);
+    if (status) return status;
+    lmk_Lifetime *handle = io->base->lifetime;
+    lmk_lifetime_pin(handle);
+    lmk_Lifetime *scratch = take_scratch(rt, true);
+    lmk_Context ctx = {.staticLifetime = __static};
+    uv_stream_t *stream = (uv_stream_t *)io->base->handle;
+    if (kind == STREAM_READ) {
+        watch->request = lmk_uv_stream_read(scratch, rt, NULL, ctx, stream, buffer);
+    } else {
+        watch->request = kind == STREAM_WRITE
+            ? lmk_uv_stream_write(scratch, rt, NULL, ctx, stream, buffer)
+            : lmk_uv_stream_shutdown(scratch, rt, NULL, ctx, stream);
+        watch->request->abortStream = dispose;
+        watch->request->userData = io;
+    }
+    status = lm_wait_request(watch->request);
+    uv_timer_stop(&watch->timer);
+    watch->request = NULL;
+    if (watch->expired) status = UV_ETIMEDOUT;
+    if (rt->idleDeadlineCount < sizeof(rt->idleDeadlines) / sizeof(rt->idleDeadlines[0]))
+        rt->idleDeadlines[rt->idleDeadlineCount++] = watch;
+    else
+        uv_close((uv_handle_t *)&watch->timer, deadline_closed);
+    release_scratch(rt, scratch, true);
+    lmk_lifetime_unpin(handle);
+    if (handle->retired && lmk_lifetime_canRelease(handle)) lmk_lifetime_dealloc(handle);
+    return status;
+}
+
+/* Read directly into the unused suffix. No task result or temporary text owns
+ * these bytes. A cancelled read stops its subscription and leaves TCP open. */
+int64_t lm_tcp_read_until(lm_IO *const *self, lmk_Array bytes, int64_t start, int64_t deadline) {
+    if (lm_task_should_cancel() || !lm_io_handle(self) || (*self)->eof) return 0;
+    if (!bytes.data || bytes.width != 1 || start < 0 || (size_t)start >= bytes.length ||
+        bytes.length - (size_t)start > INT_MAX) {
+        lm_uv_error(UV_EINVAL);
+        return 0;
+    }
+    lmk_IoBuffer buffer = {.data = (char *)bytes.data + start, .capacity = bytes.length - (size_t)start};
+    int status = wait_tcp(*self, STREAM_READ, &buffer, deadline);
+    if (status == UV_EOF) (*self)->eof = true;
+    else if (status && !lm_task_should_cancel()) lm_uv_error(status);
+    return status ? 0 : (int64_t)buffer.length;
+}
+
+/* Small replies normally fit the kernel send buffer. Queue just the unsent
+ * suffix under backpressure. Never replay a prefix already accepted by TCP. */
+int64_t lm_tcp_write_until(lm_IO *const *self, lmk_String data, int64_t deadline) {
+    if (lm_task_should_cancel()) return 0;
+    uv_stream_t *stream = (uv_stream_t *)lm_io_handle(self);
+    if (!stream || !data.length) return 0;
+    if (data.length > INT_MAX || deadline <= lm_monotonic_ms()) {
+        lm_uv_error(data.length > INT_MAX ? UV_EINVAL : UV_ETIMEDOUT);
+        return 0;
+    }
+    uv_buf_t buf = uv_buf_init((char *)data.data, (unsigned)data.length);
+    int sent = uv_try_write(stream, &buf, 1);
+    if (sent == UV_EAGAIN || sent == UV_ENOSYS) sent = 0;
+    if (sent < 0) {
+        lm_uv_error(sent);
+        return 0;
+    }
+    if ((size_t)sent == data.length) return sent;
+    size_t remaining = data.length - (size_t)sent;
+    lmk_IoBuffer buffer = {.data = buf.base + sent, .capacity = remaining, .length = remaining};
+    int status = wait_tcp(*self, STREAM_WRITE, &buffer, deadline);
+    if (status && !lm_task_should_cancel()) lm_uv_error(status);
+    return status ? 0 : (int64_t)data.length;
+}
+
+/* Flush the final response and signal EOF before the caller closes the socket. */
+void lm_tcp_shutdown_until(lm_IO *const *self, int64_t deadline) {
+    if (lm_task_should_cancel() || !lm_io_handle(self)) return;
+    int status = wait_tcp(*self, STREAM_SHUTDOWN, NULL, deadline);
+    if (status && !lm_task_should_cancel()) lm_uv_error(status);
+}
+
+/* Both task producers and serial accept loops use the same native ownership
+ * rules. Release scratch only after the callback has relinquished all pins. */
+static int run_operation(Operation *op, void *out) {
+    lmk_Runtime *rt = lmk_task_current()->runtime;
+    lmk_Thread *thread = rt->owner;
+    bool reusable = stream_scratch(op->kind);
+    lmk_Lifetime *scratch = take_scratch(rt, reusable);
     lmk_Context ctx = {.staticLifetime = __static};
     lmk_TaskScope scope = lmk_task_scope(scratch, thread, ctx, NULL);
     /* Unit occupies one byte. Other operations overwrite the full result. */
     *(uint8_t *)out = 0;
     // Another task can close the handle while this operation is parked.
     // Keep the native owner alive through post-callback status handling.
-    lm_IO *io=((Operation *)capture)->object;
+    lm_IO *io = op->object;
     lmk_Lifetime *handle=io && !io->closed && io->base ? io->base->lifetime : NULL;
     lmk_lifetime_pin(handle);
-    int status = execute(capture, scope, out);
+    int status = execute(op, scope, out);
     lmk_lifetime_unpin(handle);
     if (handle && handle->retired && lmk_lifetime_canRelease(handle)) lmk_lifetime_dealloc(handle);
-    lmk_lifetime_retire(scratch);
+    release_scratch(rt, scratch, reusable);
+    return status;
+}
+
+/* The scheduler publishes errors through TaskOutcome.Failed and catch. */
+static void perform(void *capture, void *out) {
+    lmk_Task *task = lmk_task_current();
+    int status = run_operation(capture, out);
     if (status < 0 && !lm_task_should_cancel())
         lmk_task_raise_error(task, __static, uv_err_name(status), "I/O operation", uv_strerror(status));
 }
@@ -1166,6 +1349,18 @@ static lm_Task *schedule(Operation operation, size_t width) {
 
 lm_Task *lm_tcp_listen(lmk_String address, int64_t port, int64_t backlog) {
     return lm_tcp_listen_flags(address, port, backlog, false, false);
+}
+
+/* Immediately awaited accepts need no producer coroutine. The native frame
+ * selects the session arena, and open_socket still owns the candidate until
+ * successful publication, including when cancellation wins the wakeup. */
+lm_IO *lm_tcp_accept_session(lm_IO *const *self) {
+    if (lm_task_should_cancel() || !lm_io_handle(self)) return NULL;
+    Operation op = {.kind = TCP_ACCEPT, .object = *self};
+    lm_IO *client = NULL;
+    int status = run_operation(&op, &client);
+    if (status && !lm_task_should_cancel()) lm_uv_error(status);
+    return client;
 }
 
 lm_Task *lm_tcp_accept(lm_IO *const *self) {

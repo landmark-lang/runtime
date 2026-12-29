@@ -53,6 +53,9 @@ static lmk_GlobalTaskQueue $globalQueue = {0};
 static __thread lmk_Runtime* $coopRuntime = null;
 static __thread lmk_Task* $coopTask = null;
 static const size_t $taskStackSize = (256 * 1024);
+/* At most 32 MiB per loop. A timed operation can park multiple tasks, so
+ * reserve room for concurrent operations. Excess stacks are unmapped. */
+static const size_t maxIdleCoroutines = 128;
 
 static void __lmk_runtime_handle_unhandled_error(lmk_Runtime* runtime, lmk_Task* task) {
     if (is_undefined(runtime) || is_undefined(task) || is_undefined(task->exception)) {
@@ -367,6 +370,28 @@ static void __lmk_task_pool_expand(void) {
     }
 }
 
+/* Only the scheduler can recycle a stack, after its callback has returned.
+ * A ucontext may contain pointers into itself. Keep the record at its
+ * original address and reset all task state except the saved context and
+ * its mapping. In particular, never carry a cancellation, trace, exception
+ * or arena reference into the next callback. */
+static void recycle_coroutine(lmk_Runtime *runtime, lmk_Task *task) {
+    if (!task->resumable || task->contextInitialized || !task->stackMapping ||
+        runtime->idleCoroutineCount >= maxIdleCoroutines) {
+        lmk_task_release(task);
+        return;
+    }
+    uint8_t *record = (uint8_t *)task;
+    memset(record, 0, offsetof(lmk_Task, context));
+    memset(record + offsetof(lmk_Task, resumable), 0,
+           offsetof(lmk_Task, stackSize) - offsetof(lmk_Task, resumable));
+    memset(record + offsetof(lmk_Task, prevWaiter), 0,
+           sizeof(*task) - offsetof(lmk_Task, prevWaiter));
+    task->next = runtime->idleCoroutines;
+    runtime->idleCoroutines = task;
+    runtime->idleCoroutineCount++;
+}
+
 static uint8_t __lmk_runtime_on_task_post_execute(lmk_Runtime* runtime, lmk_Task* task) {
     if (atomic_load_explicit(&task->exceptionFlag, memory_order_acquire)) {
         if (is_not_undefined(task->catchHandler)) {
@@ -388,38 +413,34 @@ static uint8_t __lmk_runtime_on_task_post_execute(lmk_Runtime* runtime, lmk_Task
     runtime->schedulerState.currentTask = null;
     if (task->releasePending) {
         task->releasePending = false;
-        lmk_task_release(task);
+        recycle_coroutine(runtime, task);
     }
     return true;
 }
 
-/* Return control to the scheduler on the same OS thread. A parked call
- * resumes here. A completed callback abandons its stack permanently. */
+/* A parked call resumes its own frames. A finished callback ends its ASan
+ * fiber and can only resume at the top of the trampoline as a new task. */
 static void __lmk_switch_to_scheduler(lmk_Task* task, bool finished) {
     lmk_RuntimeSchedulerState* state = &task->runtime->schedulerState;
     START_SWITCH(finished ? NULL : &task->sanitizerStack, state->schedulerBottom, state->schedulerSize);
-    if (swapcontext(&task->context, &state->schedulerContext) < 0 || finished) abort();
-    END_SWITCH(task->sanitizerStack, &state->schedulerBottom, &state->schedulerSize);
+    if (swapcontext(&task->context, &state->schedulerContext) < 0) abort();
+    if (!finished)
+        END_SWITCH(task->sanitizerStack, &state->schedulerBottom, &state->schedulerSize);
 }
 
 static void __lmk_runtime_task_trampoline(void) {
-    lmk_Task* task = $coopTask;
-    if (is_undefined(task)) {
-        return;
+    for (;;) {
+        lmk_Task *task = $coopTask;
+        END_SWITCH(task->sanitizerStack, &task->runtime->schedulerState.schedulerBottom,
+                   &task->runtime->schedulerState.schedulerSize);
+        if (task->callback) task->callback(task, task->data);
+        else lmk_task_complete(task);
+        /* A returned native state-machine callback may still be blocked.
+         * Only a fully released resumable task enters the idle list. */
+        task->contextInitialized = false;
+        task->sanitizerStack = NULL;
+        __lmk_switch_to_scheduler(task, true);
     }
-
-    END_SWITCH(task->sanitizerStack, &task->runtime->schedulerState.schedulerBottom,
-               &task->runtime->schedulerState.schedulerSize);
-    if (task->callback) {
-        task->callback(task, task->data);
-    } else {
-        lmk_task_complete(task);
-    }
-    /* Native state-machine callbacks can return blocked. On their next
-     * dispatch they require a fresh entry, unlike a parked C stack. */
-    task->contextInitialized = false;
-    task->sanitizerStack = NULL;
-    __lmk_switch_to_scheduler(task, true);
 }
 
 static void __lmk_runtime_prepare_task_context(lmk_Runtime* runtime, lmk_Task* task) {
@@ -713,6 +734,12 @@ int lmk_runtime_init(lmk_Runtime* runtime, uv_loop_t* loop, size_t budget) {
 
 void lmk_runtime_shutdown(lmk_Runtime* runtime) {
     lm_io_shutdown(runtime);
+    while (runtime->idleCoroutines) {
+        lmk_Task *task = runtime->idleCoroutines;
+        runtime->idleCoroutines = task->next;
+        runtime->idleCoroutineCount--;
+        lmk_task_release(task);
+    }
     uv_idle_stop(&runtime->scheduler);
     uv_close((uv_handle_t*)&runtime->scheduler, null);
     uv_close((uv_handle_t*)&runtime->wake, null);
@@ -748,7 +775,20 @@ void lmk_runtime_enqueue(lmk_Runtime* runtime, lmk_Task* task) {
 static lmk_Task* __lmk_spawn(lmk_Runtime* runtime, lmk_TaskCallback callback, void* data,
                              lmk_Lifetime* localLifetime, lmk_Lifetime* objectLifetime, bool resumable) {
     LMK_BENCH_BEGIN(spawnStart);
-    lmk_Task* task = lmk_task_alloc();
+    lmk_Task *task;
+    // Only lmk_task_spawn_resumable checks and guarantees owner-loop access.
+    if (resumable && runtime->idleCoroutines) {
+        task = runtime->idleCoroutines;
+        runtime->idleCoroutines = task->next;
+        runtime->idleCoroutineCount--;
+        atomic_init(&task->exceptionFlag, false);
+        // A native call may have changed the previous callback's signal
+        // mask. Start the next callback with the scheduler's saved mask.
+        task->context.uc_sigmask = runtime->schedulerState.schedulerContext.uc_sigmask;
+        task->contextInitialized = true;
+    } else {
+        task = lmk_task_alloc();
+    }
     task->resumable = resumable;
     task->callback = callback;
     task->data = data;

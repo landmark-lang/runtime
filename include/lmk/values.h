@@ -49,6 +49,8 @@ lmk_String lm_reverse(const lmk_String *s);
 lmk_String lm_trim(const lmk_String *s);
 lmk_String lm_remove(const lmk_String *s, lmk_String pattern);
 bool lm_equal(lmk_String a, lmk_String b);
+/* Assemble a sequence of length-delimited strings in one destination buffer. */
+lmk_String lm_join_text(const lmk_String *separator, lmk_Array parts);
 lmk_String lm_decimal(__int128 x);
 lmk_String lm_unsigned(unsigned __int128 x);
 lmk_String lm_float(double x);
@@ -95,6 +97,11 @@ int64_t lm_bucket_bytes(lmk_Array seed, lmk_Array data);
 lmk_Array lm_crypto_hmac256(lmk_Array key, lmk_Array data);
 lmk_String lm_text_range(lmk_String data, int64_t start, int64_t end);
 lmk_String lm_string_bytes(lmk_Array data);
+/* Copy only the requested range of a byte buffer into the destination lifetime. */
+int64_t lm_bytes_find(lmk_Array data, int64_t start, int64_t end, lmk_String pattern);
+bool lm_bytes_equal_ascii(lmk_Array data, int64_t start, int64_t end, lmk_String token);
+void lm_bytes_compact(lmk_Array data, int64_t start, int64_t end);
+lmk_String lm_bytes_range(lmk_Array data, int64_t start, int64_t end);
 int64_t lm_unix_ms(void);
 lmk_String lm_environment_lookup(lmk_String name);
 bool lm_environment_set(lmk_String name, lmk_String value);
@@ -137,6 +144,19 @@ bool lm_task_cancelled(lm_Task *const *handle);
 bool lm_task_cancellation_requested(lm_Task *const *handle);
 bool lm_task_completed(lm_Task *const *handle);
 bool lm_task_should_cancel(void);
+/* A traced Landmark loop already has its task in the trace frame. Charge
+ * ordinary iterations here without looking up thread-local scheduler state.
+ * The scheduler handles budget expiry, masked cancellation, native workers
+ * and fast callbacks, including cancellation while a coroutine was parked. */
+static inline bool lm_task_poll(lmk_Task *task) {
+  if (task && !task->contextFastPath && !task->cancellationRequested &&
+      task->executionBudget > 1) {
+    task->executionBudget--;
+    return false;
+  }
+  lmk_task_yield();
+  return lm_task_should_cancel();
+}
 bool lm_task_unwinding(void);
 bool lm_cleanup_begin(void);
 void lm_cleanup_end(bool previous);
@@ -490,6 +510,11 @@ lm_Task *lm_tcp_accept(lm_IO *const *self);
 int64_t lm_io_local_port(lm_IO *const *self);
 void lm_io_close(lm_IO *const *self);
 lm_Task *lm_tcp_connect(lmk_String address, int64_t port);
+/* Exclusive, immediately awaited TCP operations on the current task. */
+lm_IO *lm_tcp_accept_session(lm_IO *const *self);
+int64_t lm_tcp_read_until(lm_IO *const *self, lmk_Array bytes, int64_t start, int64_t deadline);
+int64_t lm_tcp_write_until(lm_IO *const *self, lmk_String data, int64_t deadline);
+void lm_tcp_shutdown_until(lm_IO *const *self, int64_t deadline);
 lm_Task *lm_stream_read(lm_IO *const *self, int64_t capacity);
 lm_Task *lm_stream_write(lm_IO *const *self, lmk_String data);
 lm_Task *lm_stream_shutdown(lm_IO *const *self);

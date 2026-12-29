@@ -46,6 +46,35 @@ bool lm_equal(lmk_String a, lmk_String b) {
   return a.length == b.length &&
          (!a.length || !memcmp(a.data, b.data, a.length));
 }
+
+/* Measure before allocating. No intermediate prefix survives in the arena,
+ * and embedded zero bytes are data throughout both passes. */
+lmk_String lm_join_text(const lmk_String *separator, lmk_Array parts) {
+  if (!parts.length) return (lmk_String){0};
+  if (parts.width != sizeof(lmk_String) || !parts.data)
+    lm_fail("Expected an array of strings");
+  const lmk_String *strings = parts.data;
+  size_t length;
+  if (__builtin_mul_overflow(parts.length - 1, separator->length, &length))
+    lm_fail("String overflow");
+  for (size_t i = 0; i < parts.length; i++)
+    if (__builtin_add_overflow(length, strings[i].length, &length))
+      lm_fail("String overflow");
+  lmk_String out = buffer(length);
+  uint8_t *cursor = out.data;
+  for (size_t i = 0; i < parts.length; i++) {
+    if (i && separator->length) {
+      memcpy(cursor, separator->data, separator->length);
+      cursor += separator->length;
+    }
+    if (strings[i].length) {
+      memcpy(cursor, strings[i].data, strings[i].length);
+      cursor += strings[i].length;
+    }
+  }
+  return out;
+}
+
 void lm_append(lmk_String *s, lmk_String other) {
   if (other.length > SIZE_MAX - s->length)
     lm_fail("String overflow");
@@ -297,6 +326,58 @@ lmk_String lm_string_bytes(lmk_Array data) {
   if (data.length && (data.width != 1 || !data.data))
     lm_fail("Expected UTF-8 bytes");
   return lm_text(data.data, data.length);
+}
+
+/* All byte spans are half-open. Check before pointer arithmetic, including
+ * when a caller supplies a zero-initialized empty array. */
+static void check_bytes(lmk_Array data, int64_t start, int64_t end) {
+  if (start < 0 || start > end || (uint64_t)end > data.length ||
+      (end && (data.width != 1 || !data.data)))
+    lm_fail("Byte range out of bounds");
+}
+
+/* Look for a short delimiter. Bound the first-byte search so the following
+ * comparison can never cross end, even on a partial match at a refill. */
+int64_t lm_bytes_find(lmk_Array data, int64_t start, int64_t end, lmk_String pattern) {
+  check_bytes(data, start, end);
+  if (!pattern.length) return start;
+  if (pattern.length > (size_t)(end - start)) return -1;
+  const uint8_t *base = data.data, *p = base + start;
+  const uint8_t *last = base + end - pattern.length;
+  while (p <= last) {
+    p = memchr(p, pattern.data[0], (size_t)(last - p) + 1);
+    if (!p) break;
+    if (!memcmp(p, pattern.data, pattern.length)) return p - base;
+    p++;
+  }
+  return -1;
+}
+
+/* ASCII-only folding leaves punctuation and non-ASCII bytes unchanged. */
+static uint8_t ascii_lower(uint8_t c) {
+  return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c;
+}
+
+bool lm_bytes_equal_ascii(lmk_Array data, int64_t start, int64_t end, lmk_String token) {
+  check_bytes(data, start, end);
+  if ((size_t)(end - start) != token.length) return false;
+  const uint8_t *base = data.data;
+  for (size_t i = 0; i < token.length; i++)
+    if (ascii_lower(base[start + i]) != ascii_lower(token.data[i])) return false;
+  return true;
+}
+
+/* Moving an unread suffix to the front can overlap the original bytes. */
+void lm_bytes_compact(lmk_Array data, int64_t start, int64_t end) {
+  check_bytes(data, start, end);
+  if (start && start < end)
+    memmove(data.data, (uint8_t *)data.data + start, (size_t)(end - start));
+}
+
+lmk_String lm_bytes_range(lmk_Array data, int64_t start, int64_t end) {
+  check_bytes(data, start, end);
+  if (start == end) return (lmk_String){0};
+  return lm_text((const char *)data.data + start, (size_t)(end - start));
 }
 
 lmk_String lm_text_range(lmk_String data, int64_t start, int64_t end) {

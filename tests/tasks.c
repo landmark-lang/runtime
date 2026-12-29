@@ -1,3 +1,6 @@
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <assert.h>
 #include <lmk/values.h>
 
@@ -22,7 +25,39 @@ static void follow(void *capture, void *result) {
 }
 
 static void simple(void *capture, void *result) {
+    lmk_Task *task = lmk_task_current();
+    assert(!task->cancellationRequested && !task->cleanupDepth && !task->awaitError);
+    assert(!task->waitingHandle && !task->regionFrame);
     *(int *)result = *(const int *)capture;
+}
+
+/* Force more live stacks than the loop can cache. All producers park
+ * before the first one returns. An old result must survive both stack
+ * recycling and the release of excess mappings. */
+static void park_once(void *capture, void *result) {
+    lmk_Task *producer = lmk_task_current();
+    lm_yield();
+    assert(producer == lmk_task_current());
+    simple(capture, result);
+}
+
+static void test_reuse(lmk_Runtime *runtime) {
+    int answer = 42;
+    lm_Task *batch[160];
+    lm_Task *cancelled = lm_spawn(simple, &answer, sizeof(answer));
+    assert(lm_task_cancel(&cancelled));
+    assert(lm_await_discard(cancelled) == LM_AWAIT_TARGET_CANCELLED);
+    for (size_t i = 0; i < 160; ++i)
+        batch[i] = lm_spawn(park_once, &answer, sizeof(answer));
+    for (size_t i = 0; i < 160; ++i)
+        assert(*(const int *)lm_await(batch[i], sizeof(answer)) == answer);
+    assert(runtime->idleCoroutineCount == 128);
+    lmk_Task *idle = runtime->idleCoroutines;
+    uint8_t *stack = idle->stack;
+    lm_Task *next = lm_spawn(simple, &answer, sizeof(answer));
+    assert(*(const int *)lm_await(next, sizeof(answer)) == answer);
+    assert(runtime->idleCoroutines == idle && idle->stack == stack);
+    assert(*(const int *)lm_await(batch[0], sizeof(answer)) == answer);
 }
 
 static uint8_t cancel_poll(lmk_Completer *completer, lmk_Task *task) {
@@ -87,5 +122,7 @@ void lmk_main(lmk_Environment *env) {
     int original = *(const int *)lm_await(shared, sizeof(int));
     assert(lm_task_ready(&shared) && original == 21 && starts == 1);
     assert(lmk_task_current() == entry);
+    assert(entry->runtime->idleCoroutineCount > 0);
+    test_reuse(entry->runtime);
     assert(entry->runtime->schedulerState.pendingResults == 0);
 }
