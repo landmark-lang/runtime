@@ -55,11 +55,6 @@ bool http_valid_target(lmk_String method, lmk_String target) {
     return true;
 }
 
-bool lm_http_route_valid(lmk_String method, lmk_String path) {
-    return http_valid_target(method, path) && !equal(method, "CONNECT") &&
-           !memchr(path.data, '?', path.length);
-}
-
 bool http_valid_host(lmk_String s) {
     size_t i = 0;
     if (!s.length)

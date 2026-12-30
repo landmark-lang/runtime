@@ -89,12 +89,6 @@ int64_t lm_ascii_text(lmk_String text, int64_t start, int64_t end);
 int64_t lm_ascii_bytes(lmk_Array bytes, int64_t start, int64_t end);
 lmk_Array lm_parse_markup(lmk_String input, bool html);
 lmk_Array lm_random_bytes(int64_t count);
-lmk_Array lm_crypto_sha256(lmk_Array data);
-/* Per-map keyed hashes. Inputs are borrowed only for this call. */
-int64_t lm_bucket_int(lmk_Array seed, int64_t key);
-int64_t lm_bucket_string(lmk_Array seed, lmk_String key);
-int64_t lm_bucket_bytes(lmk_Array seed, lmk_Array data);
-lmk_Array lm_crypto_hmac256(lmk_Array key, lmk_Array data);
 lmk_String lm_text_range(lmk_String data, int64_t start, int64_t end);
 lmk_String lm_string_bytes(lmk_Array data);
 /* Copy only the requested range of a byte buffer into the destination lifetime. */
@@ -107,7 +101,6 @@ lmk_String lm_bytes_range(lmk_Array data, int64_t start, int64_t end);
 /* Memory-only HTTP codecs. All transport I/O stays on the Landmark loop. */
 void *lm_http_parse(lmk_Array buf, int64_t start, int64_t end, int64_t limit);
 int64_t lm_http_feed(void *message, lmk_Array buf, int64_t start, int64_t end);
-bool lm_http_route_valid(lmk_String method, lmk_String path);
 bool lm_http_done(void *message);
 bool lm_http_expect(void *message);
 bool lm_http_keep(void *message);

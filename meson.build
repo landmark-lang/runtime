@@ -80,15 +80,6 @@ sources = [
 # Optional modules use system providers only. The package compiler selects
 # these same sources when the generated program reaches a provider call.
 providers = []
-if host_machine.system() == 'darwin'
-    sources += ['src/types/digest.c']
-else
-    crypto = dependency('libcrypto', required : false)
-    if crypto.found()
-        sources += ['src/types/digest.c']
-        providers += [crypto]
-    endif
-endif
 tls = dependency('openssl', version : '>=3.0', required : false)
 if tls.found()
     sources += ['src/io/tls.c']
@@ -235,17 +226,6 @@ region_test = executable('test_regions', 'tests/regions.c',
     dependencies : example_deps,
 )
 test('lifetime ownership and parked tasks', region_test, timeout : 20)
-
-# Keep provider instrumentation in a separate process. OpenSSL hooks must
-# be installed before the first digest operation and cannot be shared.
-if host_machine.system() == 'darwin' or crypto.found()
-    provider_bench = executable('bench_provider', 'tests/provider.c',
-        include_directories : incdir,
-        link_with : lmk_rt,
-        dependencies : example_deps + providers,
-    )
-    benchmark('seeded lookup allocations', provider_bench)
-endif
 
 scale_bench = executable('bench_scale', 'tests/scale.c',
     include_directories : incdir,
