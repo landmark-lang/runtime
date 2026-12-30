@@ -55,6 +55,12 @@ A scheduler turn normally ends after 256 dispatches or approximately one millise
 
 This is a cooperative latency target. A long iteration, synchronous callback or foreign call can exceed it. Native code doing extended work must explicitly cooperate or offload work. `lm_yield()` yields immediately. `lmk_task_park()` requires an existing wakeup source. A native state machine that returns blocked starts again with its saved data. A parked Landmark continuation resumes on its original stack. AddressSanitizer builds register both sides of each stack switch.
 
+### Native context switching
+
+On 64-bit ARM and System V x86-64, the hosted runtime switches guarded stacks at ordinary C call boundaries. The switch preserves the stack pointer, return address, ABI-preserved registers and floating-point control state. Fresh and recycled stacks start with the dispatcher's rounding mode. Each suspended task resumes on its original thread. Task cancellation, lexical cleanup and I/O wakeups still go through the cooperative scheduler.
+
+The native backend shares the thread's signal mask. Foreign functions that change it must restore it before returning or yielding. Set `LMK_USE_UCONTEXT=1` when running `lmc build` to use system context switching for code that needs independent signal masks. For a Meson build, pass `-Dc_args=-DLMK_USE_UCONTEXT=1` at setup. The compiler fingerprints the backend choice. Unsupported architectures and guarded ABIs such as arm64e select the system implementation automatically where available. Compile native clients and the runtime with matching headers and flags.
+
 ### Task stack reservations
 
 Each resumable task acquires its stack on first dispatch. The default usable size is 256 KiB. Set `LMK_TASK_STACK_KB` before starting a loop to select 64 through 8192 KiB. Invalid values use the default. The runtime rounds up to a page boundary, adds a guard page at both ends, and keeps the size fixed for that loop. A smaller stack reduces room for recursion, locals, native calls and cleanup. Stacks never move or grow. The idle cache limits apply only to completed tasks. Use admission control to bound live stacks.
@@ -64,6 +70,8 @@ Each resumable task acquires its stack on first dispatch. The default usable siz
 ### Measuring runtime costs
 
 Build the runtime in release mode and run `meson test -C buildDir --benchmark --verbose` from this directory. The `bench_scale` executable measures 4,096 tasks parked on a shared result, allocation and deletion across growing segments, out-of-order retirement, and two shapes of dependency graph. The benchmark can require over 1 GiB of resident memory with the default stack size. Compare fresh processes under equivalent loads and vary `LMK_TASK_STACK_KB` to measure the effect of the stack setting.
+
+The unsanitized `bench_context` executable times checked round trips between two stacks without dispatch or I/O. `bench_lookup` compares repeated, sequential and scattered interior-pointer lookups. Use the regular task tests for sanitizer coverage of stack switches.
 
 The `test_fairness` executable runs a CPU loop alongside a one-shot timer and a ready pipe. It prints checkpoint counts and observed delays. Its progress assertion uses the number of completed iterations so host descheduling alone cannot fail the test.
 
@@ -198,15 +206,17 @@ Streaming children expose three ordinary tracked I/O objects. Each pipe owns a s
 
 The typed channel reserves independent FIFO turns for senders and receivers. The read-write lock reserves one FIFO turn for each acquisition and releases that turn before running user code. The mutex handoff path handles cancellation both while queued and after ownership has transferred.
 
-On POSIX, hosted startup ignores `SIGPIPE` if its disposition was the default. An early child exit can then produce a write error without terminating Landmark. This affects the entire process. Embedders using their own entry point must arrange their own broken-pipe handling. Include Landmark runtime headers before system signal headers so every translation unit agrees on the Darwin `ucontext_t` layout.
+On POSIX, hosted startup ignores `SIGPIPE` if its disposition was the default. An early child exit can then produce a write error without terminating Landmark. This affects the entire process. Embedders using their own entry point must arrange their own broken-pipe handling. When using the Darwin system backend, include Landmark runtime headers before system signal headers so every translation unit agrees on the `ucontext_t` layout.
 
 ## Lifetime Guardrails
 
-ABI 4 allocates generated values in growable linked lifetime arenas. `lm_Frame` belongs to the executing task and restores its parent on every exit. `lm_region_retain` and `lm_region_release` count owners of a whole lifetime. `lm_region_hold` records a typed dependency on storage, including interior addresses. Cyclic dependencies share one count. Only the owning event loop changes this graph.
+ABI 5 allocates generated values in growable linked lifetime arenas. `lm_Frame` belongs to the executing task and restores its parent on every exit. `lm_region_retain` and `lm_region_release` count owners of a whole lifetime. `lm_region_hold` records a typed dependency on storage, including interior addresses. Cyclic dependencies share one count. Only the owning event loop changes this graph.
 
 Native code pairs `lmk_lifetime_new` with `lmk_lifetime_dealloc` or the native retirement protocol. Size, capacity, object count and ownership queries leave this lifetime native. It reports zero graph references. Pair `lm_region_new` with `lm_region_release` for managed storage. Mixing the teardown protocols traps. A managed pin retains its entire group and the last unpin can destroy it immediately. Only the owner thread edits the ledger and graph. Borrowed native handles must obey their separate synchronization contracts.
 
 Each group counts incoming dependencies so a fresh owner can skip cycle detection. Small lists use direct comparisons. Broad lists index singleton targets by address and check merged targets by group identity. Merging a cycle discards stale indexes and removes internal edges. `Context::dependencyCount()` counts remaining links. `groupCapacity()` measures the storage held together by a merged group, excluding separate downstream groups. `Context::peakReservedBytes()` tracks the high-water mark of live managed capacity on the loop.
+
+Each thread caches eight recent segment and ledger-index pairs. The cache checks the current allocation interval on every hit, including after an arena grows, a chunk is removed or a scratch buffer is reset. Retirement clears matching entries before teardown. An address on the current continuation stack goes directly to lexical receiver resolution.
 
 Receiver ownership is resolved lazily when a method uses `__object` or a storage barrier. A nested stack receiver inherits the outer receiver's placement. A simple comparison can run without creating an arena for its caller. `Context::createdLifetimes()` reads the per-thread cumulative counter, including retired lifetimes. Use it alongside `activeLifetimes()` and `reservedBytes()` to distinguish temporary scopes from retained storage.
 
@@ -469,6 +479,12 @@ On Darwin, independent unicast binds can send all traffic to one socket. TCP por
 `std:net/tls` schedules DNS lookups, TCP operations and task cancellation through the existing Landmark APIs. The optional OpenSSL 3 adapter in `src/io/tls.c` consumes and produces encrypted bytes through memory BIOs. It never owns a descriptor or starts another event loop. Meson includes the adapter when the OpenSSL dependency is available.
 
 `lm_tls_profile` loads credentials and trust roots synchronously. Each `lm_tls_session` holds the profile's arena for the lifetime of the ALPN callback and owns a separate pair of queues. The Landmark driver drains pending output after each handshake or record operation, then supplies more TCP input when necessary. An empty provider read needs more input unless `lm_tls_eof` reports an authenticated close. The driver sends the local close alert with `lm_tls_shutdown`. Explicit close and the arena finalizer share the same idempotent `lm_tls_close` function.
+
+### HTTP message and session ownership
+
+`src/io/http.c` parses one bounded HTTP/1 head into an arena-owned copy. A handler can keep request fields after the input buffer is refilled. Each body feed returns the first unread offset and uses the same arena as the head. The Landmark reader retains pipelined bytes and enforces absolute deadlines. Response validation precedes the first write. The HTTP/1 writer builds a single contiguous message and caches the formatted date for one second on the loop.
+
+`src/io/http2.c` uses libnghttp2 1.64 or later for frame processing, HPACK and flow control. Meson includes the adapter when that dependency is present. The provider has no socket access. Native callbacks populate one region per stream. Dispatch attaches that region to a short-lived handler task. A reset requests cancellation before dropping the provider reference. The handler's region edge protects its input until cleanup completes. A single Landmark writer coalesces small frames and copies provider output before suspending. The next read cannot overwrite input while the session owner is processing a batch.
 
 ### Datagram/network
 - UDP: `lmk_uv_udp_new`, `lmk_uv_udp_bind`, `lmk_uv_udp_connect`, `lmk_uv_udp_send`, `lmk_uv_udp_recv`

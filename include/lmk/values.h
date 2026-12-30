@@ -100,8 +100,38 @@ lmk_String lm_string_bytes(lmk_Array data);
 /* Copy only the requested range of a byte buffer into the destination lifetime. */
 int64_t lm_bytes_find(lmk_Array data, int64_t start, int64_t end, lmk_String pattern);
 bool lm_bytes_equal_ascii(lmk_Array data, int64_t start, int64_t end, lmk_String token);
+int64_t lm_bytes_store(lmk_Array data, int64_t start, lmk_String text);
 void lm_bytes_compact(lmk_Array data, int64_t start, int64_t end);
 lmk_String lm_bytes_range(lmk_Array data, int64_t start, int64_t end);
+
+/* Memory-only HTTP codecs. All transport I/O stays on the Landmark loop. */
+void *lm_http_parse(lmk_Array buf, int64_t start, int64_t end, int64_t limit);
+int64_t lm_http_feed(void *message, lmk_Array buf, int64_t start, int64_t end);
+bool lm_http_route_valid(lmk_String method, lmk_String path);
+bool lm_http_done(void *message);
+bool lm_http_expect(void *message);
+bool lm_http_keep(void *message);
+int64_t lm_http_version(void *message);
+lmk_String lm_http_method(void *message);
+lmk_String lm_http_target(void *message);
+lmk_String lm_http_component(void *message, bool query);
+lmk_String lm_http_body(void *message);
+lmk_Array lm_http_fields(void *message, bool trailers);
+lmk_String lm_http_lower(lmk_String name);
+lmk_Array lm_http_params(lmk_String input);
+lmk_String lm_http_render(int64_t status, lmk_String type, lmk_Array fields, lmk_String body, bool head, bool keep);
+
+/* A session owns all nghttp2 state and never calls into Landmark. */
+void *lm_h2_open(int64_t requests, int64_t limit);
+void lm_h2_feed(void *session, lmk_Array data, int64_t count);
+int64_t lm_h2_ready(void *session);
+void *lm_h2_take(void *session, int64_t id);
+void lm_h2_reply(void *session, int64_t id, int64_t status, lmk_String type, lmk_Array fields, lmk_String body);
+lmk_String lm_h2_drain(void *session);
+bool lm_h2_live(void *session);
+int64_t lm_h2_deadline(void *session);
+void lm_h2_close(void *session);
+
 int64_t lm_unix_ms(void);
 lmk_String lm_environment_lookup(lmk_String name);
 bool lm_environment_set(lmk_String name, lmk_String value);
@@ -143,7 +173,20 @@ bool lm_task_ready(lm_Task *const *handle);
 bool lm_task_cancelled(lm_Task *const *handle);
 bool lm_task_cancellation_requested(lm_Task *const *handle);
 bool lm_task_completed(lm_Task *const *handle);
+bool lm_worker_cancelled(void);
 bool lm_task_should_cancel(void);
+/* The trace stores task identity across suspension. Read the flags afresh
+ * at each checkpoint, including after a deferred action or a failed await.
+ * A native worker without a coroutine has its own cancellation source. */
+static inline bool lm_cancel_on(const lmk_Task *task) {
+  return task ? !task->cleanupDepth && task->cancellationRequested : lm_worker_cancelled();
+}
+static inline bool lm_unwinding_on(const lmk_Task *task) {
+  return (task && task->propagating) || lm_cancel_on(task);
+}
+static inline bool lm_failure_on(const lmk_Task *task) {
+  return task && task->propagating && task->awaitError && !lm_cancel_on(task);
+}
 /* A traced Landmark loop already has its task in the trace frame. Charge
  * ordinary iterations here without looking up thread-local scheduler state.
  * Every sixteenth poll also checks elapsed time in lmk_task_yield.
@@ -177,7 +220,6 @@ lm_Task *lm_thread_start(lm_TaskWork work, const void *input, size_t inputWidth,
                          size_t outputWidth);
 int64_t lm_thread_id(void);
 void lm_worker_cancel(void *job);
-bool lm_worker_cancelled(void);
 void lm_worker_trap(const char *message);
 lm_Atomic *lm_atomic_new(int64_t value);
 int64_t lm_atomic_load(lm_Atomic *const *self);
@@ -214,6 +256,7 @@ void lm_condition_wait(lm_Condition *const *self, int64_t observed);
 void lm_condition_notify_all(lm_Condition *const *self);
 typedef struct lm_Group lm_Group;
 typedef struct lm_Cancellation lm_Cancellation;
+lm_Cancellation *lm_h2_token(void *session, int64_t id);
 lm_Group *lm_group_new(int64_t limit);
 lm_Task *lm_group_spawn(lm_Group *group, lm_TaskWork work, void *capture,
                         size_t width);
@@ -523,6 +566,7 @@ int64_t lm_tcp_read_until(lm_IO *const *self, lmk_Array bytes, int64_t start, in
 int64_t lm_tcp_write_until(lm_IO *const *self, lmk_String data, int64_t deadline);
 void lm_tcp_shutdown_until(lm_IO *const *self, int64_t deadline);
 /* Terminal operation for a protocol that owns both directions of the socket. */
+void lm_tcp_discard_pending(lm_IO *const *self);
 void lm_tcp_finish_session(lm_IO *const *self, int64_t deadline);
 lm_Task *lm_stream_read(lm_IO *const *self, int64_t capacity);
 lm_Task *lm_stream_write(lm_IO *const *self, lmk_String data);

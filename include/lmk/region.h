@@ -23,6 +23,19 @@ static inline void lm_require_owner(const lmk_Lifetime *l) {
   if (!uv_thread_equal(&caller, &l->ledgerOwner)) lm_wrong_lifetime_owner();
 }
 
+/* A traced function already knows its task. Reuse it without another
+ * thread-local lookup. Both entry paths start with a zeroed frame. */
+static inline void lm_frame_enter_on(lm_Frame *f, lmk_Task *task,
+                                     const void *receiver, lmk_Lifetime *dest) {
+  f->task = task;
+  if (!task) return;
+  f->parent = task->regionFrame;
+  f->receiver = receiver;
+  f->object = NULL;
+  f->destination = dest;
+  task->regionFrame = f;
+}
+
 void lm_stack_probe(void);
 void lm_frame_enter(lm_Frame *, const void *receiver,
                     lmk_Lifetime *destination);
@@ -69,6 +82,9 @@ bool lm_region_owns(lmk_Lifetime *const *, void *);
 #define LM_FRAME(receiver, dest)                                               \
   lm_Frame lm_frame __attribute__((cleanup(lm_frame_exit))) = {0};             \
   lm_frame_enter(&lm_frame, receiver, dest)
+#define LM_FRAME_ON(task, receiver, dest)                                      \
+  lm_Frame lm_frame __attribute__((cleanup(lm_frame_exit))) = {0};             \
+  lm_frame_enter_on(&lm_frame, task, receiver, dest)
 #define LM_LIFETIME(name)                                                      \
   lmk_Lifetime *name __attribute__((cleanup(lm_region_leave))) =               \
       lm_named_region()

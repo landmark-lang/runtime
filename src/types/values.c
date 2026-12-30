@@ -367,6 +367,17 @@ bool lm_bytes_equal_ascii(lmk_Array data, int64_t start, int64_t end, lmk_String
   return true;
 }
 
+/* Fill an existing transport buffer without a per-byte language loop. */
+int64_t lm_bytes_store(lmk_Array data, int64_t start, lmk_String text) {
+  check_bytes(data, start, start);
+  if (text.length > data.length - (size_t)start ||
+      (text.length && (data.width != 1 || !data.data)))
+    lm_fail("Byte range out of bounds");
+  if (text.length)
+    memmove((uint8_t *)data.data + start, text.data, text.length);
+  return (int64_t)text.length;
+}
+
 /* Moving an unread suffix to the front can overlap the original bytes. */
 void lm_bytes_compact(lmk_Array data, int64_t start, int64_t end) {
   check_bytes(data, start, end);

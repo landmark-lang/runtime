@@ -33,6 +33,7 @@ sources = [
 
     # I/O.
     'src/io/console.c',
+    'src/io/http.c',
     'src/io/libuv.c',
     'src/io/options.c',
     'src/io/system.c',
@@ -56,6 +57,7 @@ sources = [
     # For async operations and tasks.
     'src/task/thread.c',
     'src/task/runtime.c',
+    'src/task/context.c',
     'src/task/result.c',
     'src/task/coordination.c',
     'src/task/process.c',
@@ -91,6 +93,11 @@ tls = dependency('openssl', version : '>=3.0', required : false)
 if tls.found()
     sources += ['src/io/tls.c']
     providers += [tls]
+endif
+http2 = dependency('libnghttp2', version : '>=1.64', required : false)
+if http2.found()
+    sources += ['src/io/http2.c']
+    providers += [http2]
 endif
 xml = dependency('libxml-2.0', required : false)
 if xml.found()
@@ -183,10 +190,20 @@ simd_test = executable('test_simd', 'tests/simd.c',
 test('SIMD lanes and ASCII ranges', simd_test)
 benchmark('ASCII prefix scanning', simd_test, args : ['--benchmark'])
 
+math = cc.find_library('m', required : false)
+# The standalone benchmark bypasses the sanitizer-aware scheduler.
+if get_option('b_sanitize') == 'none'
+    context_bench = executable('bench_context', 'tests/context.c', 'src/task/context.c',
+        include_directories : incdir,
+        dependencies : [math],
+    )
+    benchmark('checked stack switch round trips', context_bench)
+endif
+
 tasks_test = executable('test_tasks', 'tests/tasks.c',
     include_directories : incdir,
     link_with : lmk_rt,
-    dependencies : example_deps,
+    dependencies : example_deps + [math],
 )
 test('task continuations', tasks_test, timeout : 15)
 
@@ -249,3 +266,10 @@ test('native and managed lifetime boundaries', find_program('python3'),
 test('small task stacks', tasks_test, env : ['LMK_TASK_STACK_KB=64'], args : ['64'])
 test('invalid stack configuration uses default', tasks_test,
     env : ['LMK_TASK_STACK_KB=8'], args : ['256'])
+
+lookup_bench = executable('bench_lookup', 'tests/lookup.c',
+    include_directories : incdir,
+    link_with : lmk_rt,
+    dependencies : example_deps,
+)
+benchmark('interior pointer lookup locality', lookup_bench)

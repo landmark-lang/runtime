@@ -1,8 +1,9 @@
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
-#include <assert.h>
 #include <lmk/values.h>
+#include <assert.h>
+#include <fenv.h>
 #include <stdlib.h>
 
 /* A yield returns to the same C call frame, even after the queue shrinks
@@ -134,6 +135,33 @@ static void test_completers(lmk_Task *entry) {
     assert(entry->runtime->schedulerState.pendingResults == 0);
 }
 
+/* Two tasks keep conflicting FP control settings across scheduler turns.
+ * A third dispatch reuses a completed stack and must inherit the scheduler
+ * environment. The system backend follows the host's ucontext FP rules. */
+#ifndef LMK_CONTEXT_SYSTEM
+static void round_task(void *capture, void *out) {
+    int mode = *(int *)capture;
+    assert(fegetround() == FE_TONEAREST);
+    assert(!fesetround(mode));
+    for (int i = 0; i < 256; i++) {
+        lm_yield();
+        assert(fegetround() == mode);
+    }
+    *(int *)out = mode;
+}
+
+static void test_rounding(void) {
+    int down = FE_DOWNWARD, up = FE_UPWARD;
+    lm_Task *a = lm_spawn(round_task, &down, sizeof(int));
+    lm_Task *b = lm_spawn(round_task, &up, sizeof(int));
+    assert(*(const int *)lm_await(a, sizeof(int)) == down);
+    assert(*(const int *)lm_await(b, sizeof(int)) == up);
+    assert(fegetround() == FE_TONEAREST);
+    a = lm_spawn(round_task, &up, sizeof(int));
+    assert(*(const int *)lm_await(a, sizeof(int)) == up);
+}
+#endif
+
 void lmk_main(lmk_Environment *env) {
     lmk_Task *entry = lmk_task_current();
     assert(entry && entry->runtime == env->thread->runtime);
@@ -141,6 +169,9 @@ void lmk_main(lmk_Environment *env) {
         // Meson supplies the expected usable size in KiB.
         assert(entry->stackSize == strtoul(env->argv[1], NULL, 10) * 1024);
     }
+#ifndef LMK_CONTEXT_SYSTEM
+    test_rounding();
+#endif
     test_completers(entry);
     test_foreign_wakeup(entry->runtime);
 

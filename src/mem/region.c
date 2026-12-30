@@ -417,6 +417,12 @@ lmk_Lifetime *lm_caller(void) {
   lm_Frame *f = current_frame();
   return f ? destination(f->parent) : base();
 }
+/* A live continuation's guarded mapping is disjoint from all arena
+ * segments. A stack receiver still needs lexical owner resolution. */
+static bool on_stack(const lm_Frame *f, const void *ptr) {
+  return f && (uintptr_t)ptr - (uintptr_t)f->task->stack < f->task->stackSize;
+}
+
 /* Looking up a receiver must not create an arena in its caller merely
  * to compare a number or read a field. Resolve stack ownership only at
  * an actual placement or write barrier. A receiver nested in another
@@ -425,9 +431,11 @@ lmk_Lifetime *lm_caller(void) {
 static lmk_Lifetime *receiver_owner(lm_Frame *frame) {
   if (frame->object)
     return frame->object;
-  lmk_Chunk *c = lmk_alloc_resolve_storage(frame->receiver);
-  if (c)
-    return frame->object = c->lifetime;
+  if (!on_stack(frame, frame->receiver)) {
+    lmk_Chunk *c = lmk_alloc_resolve_storage(frame->receiver);
+    if (c)
+      return frame->object = c->lifetime;
+  }
   lm_Frame *owner = frame;
   for (lm_Frame *p = frame->parent; p; p = p->parent) {
     uintptr_t start = (uintptr_t)p->receiver;
@@ -441,16 +449,19 @@ static lmk_Lifetime *receiver_owner(lm_Frame *frame) {
   return frame->object = destination(owner->parent);
 }
 lmk_Lifetime *lm_region_of(const void *ptr) {
-  lmk_Chunk *c = lmk_alloc_resolve_storage(ptr);
-  if (c)
-    return c->lifetime;
+  lm_Frame *frame = current_frame();
+  if (!on_stack(frame, ptr)) {
+    lmk_Chunk *c = lmk_alloc_resolve_storage(ptr);
+    if (c)
+      return c->lifetime;
+  }
   uintptr_t address = (uintptr_t)ptr;
-  for (lm_Frame *f = current_frame(); f; f = f->parent) {
+  for (lm_Frame *f = frame; f; f = f->parent) {
     uintptr_t start = (uintptr_t)f->receiver;
     if (f->extent && address >= start && address - start < f->extent)
       return receiver_owner(f);
   }
-  return lm_destination();
+  return destination(frame);
 }
 lmk_Lifetime *lm_object(void) {
   lm_Frame *f = current_frame();
@@ -459,14 +470,7 @@ lmk_Lifetime *lm_object(void) {
   return receiver_owner(f);
 }
 void lm_frame_enter(lm_Frame *f, const void *receiver, lmk_Lifetime *dest) {
-  f->task = lmk_task_current();
-  if (!f->task)
-    return;
-  f->parent = f->task->regionFrame;
-  f->receiver = receiver;
-  f->object = NULL; /* Lazy, including for nested stack receivers. */
-  f->destination = dest;
-  f->task->regionFrame = f;
+  lm_frame_enter_on(f, lmk_task_current(), receiver, dest);
 }
 void lm_frame_exit(lm_Frame *f) {
   if (!f->task)

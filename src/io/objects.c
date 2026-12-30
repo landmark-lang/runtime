@@ -56,7 +56,7 @@ lmk_String lm_ip_format(lmk_Array bytes) {
 }
 
 typedef enum {
-    TCP_LISTEN,
+    OP_TCP_LISTEN,
     TCP_ACCEPT,
     TCP_CONNECT,
     STREAM_READ,
@@ -472,7 +472,7 @@ static int share_queue(lm_IO *io, const struct sockaddr *address, const Operatio
 static int bind_server(lm_IO *io, const struct sockaddr *address, const Operation *op) {
     if (op->ipv6Only && address->sa_family != AF_INET6) return UV_EINVAL;
 #ifdef __APPLE__
-    if ((op->kind == TCP_LISTEN && op->reusePort) || op->sharedUdp)
+    if ((op->kind == OP_TCP_LISTEN && op->reusePort) || op->sharedUdp)
         return share_queue(io, address, op);
 #endif
     int rc = 0;
@@ -498,7 +498,7 @@ static int open_socket(Operation *op, lmk_TaskScope scope, void *out) {
     lmk_Runtime *rt = thread->runtime;
     lmk_Context ctx = scope.context;
     bool pipe = op->kind == PIPE_CONNECT || op->kind == PIPE_LISTEN || op->kind == PIPE_ACCEPT;
-    bool listener = op->kind == TCP_LISTEN || op->kind == PIPE_LISTEN;
+    bool listener = op->kind == OP_TCP_LISTEN || op->kind == PIPE_LISTEN;
     bool accept = op->kind == TCP_ACCEPT || op->kind == PIPE_ACCEPT;
     if (listener && (op->backlog < 1 || op->backlog > INT_MAX)) return UV_EINVAL;
     char *name = accept ? NULL : cstring(scope, pipe ? op->path : op->address);
@@ -510,7 +510,7 @@ static int open_socket(Operation *op, lmk_TaskScope scope, void *out) {
     lm_IO *io;
     bool eagerUdp = op->kind == UDP_BIND && op->reusePort;
 #ifdef __APPLE__
-    if ((op->kind == TCP_LISTEN && op->reusePort) || op->sharedUdp) {
+    if ((op->kind == OP_TCP_LISTEN && op->reusePort) || op->sharedUdp) {
         eagerUdp = false;  // The registry opens or duplicates the socket.
         ReusableServer *server = lm_new_block(sizeof(*server));
         io = &server->io;
@@ -1103,7 +1103,7 @@ static int execute(Operation *op, lmk_TaskScope scope, void *out) {
     switch (op->kind) {
     case PIPE_PASS:
         return pass_handle(op, scope, buffer, out);
-    case TCP_LISTEN: case TCP_CONNECT: case TCP_ACCEPT: case UDP_BIND:
+    case OP_TCP_LISTEN: case TCP_CONNECT: case TCP_ACCEPT: case UDP_BIND:
     case PIPE_LISTEN: case PIPE_CONNECT: case PIPE_ACCEPT:
         if ((op->kind == TCP_ACCEPT || op->kind == PIPE_ACCEPT) && !io) return UV_EBADF;
         return open_socket(op, scope, out);
@@ -1341,6 +1341,23 @@ void lm_tcp_shutdown_until(lm_IO *const *self, int64_t deadline) {
     if (lm_task_should_cancel() || !lm_io_handle(self)) return;
     int status = wait_tcp(*self, STREAM_SHUTDOWN, NULL, deadline);
     if (status && !lm_task_should_cancel()) lm_uv_error(status);
+}
+
+/* A rejected request can leave data in the kernel receive queue. Closing
+ * with unread bytes can turn the final error response into a TCP reset.
+ * Consume only bytes already available, with a fixed per-session budget. */
+void lm_tcp_discard_pending(lm_IO *const *self) {
+#if defined(MSG_DONTWAIT) && !defined(_WIN32)
+    uv_handle_t *handle = lm_io_handle(self);
+    uv_os_fd_t fd;
+    if (!handle || (*self)->base->pendingRead || uv_fileno(handle, &fd)) return;
+    char buffer[4096];
+    for (int i = 0; i < 16; i++) {
+        if (recv(fd, buffer, sizeof buffer, MSG_DONTWAIT) < (ssize_t)sizeof buffer) break;
+    }
+#else
+    (void)self;
+#endif
 }
 
 /* End an exclusive session after the final write. With no queued bytes the
@@ -1885,7 +1902,7 @@ lm_Task *lm_tcp_listen_options(lmk_String address, int64_t port, int64_t backlog
 
 lm_Task *lm_tcp_listen_flags(lmk_String address, int64_t port, int64_t backlog,
                              bool ipv6Only, bool reusePort) {
-    return schedule((Operation){.kind = TCP_LISTEN, .address = address, .port = port,
+    return schedule((Operation){.kind = OP_TCP_LISTEN, .address = address, .port = port,
         .backlog = backlog, .ipv6Only = ipv6Only, .reusePort = reusePort}, sizeof(lm_IO *));
 }
 

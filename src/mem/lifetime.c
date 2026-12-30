@@ -6,9 +6,19 @@
 static size_t arenaSize = 0;
 static const size_t LMK_LIFETIME_LEDGER_INITIAL_CAPACITY = 16;
 
+/* Cache an index, never a pointer into a growable ledger. A slot is a
+ * search hint only. The live interval and chunk header remain authoritative
+ * after explicit removal, scratch reset, or a differently sized refill. */
+enum { LOOKUP_SLOTS = 8 };
+typedef struct {
+    lmk_Arena *segment;
+    size_t index;
+} Lookup;
+
 /* Each event loop sees only its own disjoint, non-moving segments. */
 static _Thread_local struct {
     lmk_Arena *tree;
+    Lookup recent[LOOKUP_SLOTS];
     // The legacy C thread API can append to its parent's static arena.
     // Only the creator resolves those addresses, via its one static ledger.
     lmk_Lifetime *root;
@@ -136,6 +146,11 @@ void lm_index_arena(lmk_Lifetime *owner, lmk_Arena *arena) {
 static void unindex_lifetime(lmk_Lifetime *owner) {
     uv_thread_t caller = uv_thread_self();
     if (!uv_thread_equal(&caller, &owner->ledgerOwner)) abort();
+    // Invalidate before callbacks can re-enter or storage can be recycled.
+    for (size_t i = 0; i < LOOKUP_SLOTS; ++i) {
+        Lookup *slot = &registry.recent[i];
+        if (slot->segment && slot->segment->owner == owner) slot->segment = NULL;
+    }
     if (owner == registry.root) {
         registry.root = NULL;
         while (registry.idleCount) lmk_libc_free(registry.idle[--registry.idleCount]);
@@ -575,20 +590,43 @@ uint8_t lmk_lifetime_contains(lmk_Lifetime* lifetime, const void* ptr, uint8_t a
     return lmk_lifetime_resolve_chunk(lifetime,ptr,allowSubChunk)!=NULL;
 }
 
-/* Validate the precise payload interval before touching a candidate header. */
-static lmk_Chunk *storage(lmk_Arena *arena, const void *ptr, bool interior) {
-    size_t index = ledger_index(arena, (uintptr_t)ptr, interior);
-    if (index == SIZE_MAX) return NULL;
-    uintptr_t start = arena->owner->rangeStarts[index];
+/* Repeated field accesses on the same loop typically touch only a few
+ * segments. Nearby addresses share a slot. Always check the actual segment
+ * bounds because segments need not start or end on a page boundary. */
+static inline bool contains_address(lmk_Lifetime *l, size_t i, uintptr_t address) {
+    return i < l->rangeCount && address >= l->rangeStarts[i] && address < l->rangeEnds[i];
+}
+
+static lmk_Chunk *storage(lmk_Lifetime *expected, const void *ptr, bool interior) {
+    uintptr_t address = (uintptr_t)ptr;
+    size_t key = (address >> 12) ^ (address >> 17);
+    Lookup *slot = &registry.recent[key & (LOOKUP_SLOTS - 1)];
+    lmk_Arena *a = slot->segment;
+    bool hit = a && address - (uintptr_t)a->data < a->capacity;
+    if (!hit) a = segment_for(address);
+    if (!a || (expected && a->owner != expected)) return NULL;
+    lmk_Lifetime *owner = a->owner;
+    size_t i = slot->index;
+    if (!hit || !contains_address(owner, i, address)) {
+        // Adjacent allocations are common in aggregate walks. A tombstone
+        // or a jump to a different field falls back to binary search.
+        if (hit && contains_address(owner, i + 1, address)) {
+            ++i;
+        } else {
+            i = ledger_index(a, address, true);
+            if (i == SIZE_MAX) return NULL;
+        }
+        *slot = (Lookup){a, i};
+    }
+    uintptr_t start = owner->rangeStarts[i];
+    if (!interior && start != address) return NULL;
     lmk_Chunk *chunk = (lmk_Chunk *)(start - sizeof(lmk_Chunk));
     return lmk_mem_validate(chunk) ? chunk : NULL;
 }
 
 lmk_Chunk *lmk_lifetime_resolve_chunk(lmk_Lifetime *lifetime, const void *ptr, uint8_t allowSubChunk) {
     if (!lifetime || !ptr) return NULL;
-    lmk_Arena *a = segment_for((uintptr_t)ptr);
-    if (!a || a->owner != lifetime) return NULL;
-    lmk_Chunk *c = storage(a, ptr, allowSubChunk);
+    lmk_Chunk *c = storage(lifetime, ptr, allowSubChunk);
     return c && !c->invalidated ? c : NULL;
 }
 
@@ -599,8 +637,7 @@ lmk_Chunk* lmk_alloc_resolve_chunk(const void* address) {
 
 lmk_Chunk *lmk_alloc_resolve_storage(const void *address) {
     if (!address) return NULL;
-    lmk_Arena *a = segment_for((uintptr_t)address);
-    return a ? storage(a, address, true) : NULL;
+    return storage(NULL, address, true);
 }
 
 /* ---------------------------------------------------------------------------

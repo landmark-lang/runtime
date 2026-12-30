@@ -57,6 +57,7 @@ static void check_retired_blocks(lmk_Thread *thread) {
       assert(data[j] == 0);
       data[j] = 0xa5;
     }
+    assert(lmk_alloc_resolve_storage(data + size - 1)->lifetime == owner);
     assert(!lmk_alloc_resolve_storage(data + size));
     lmk_lifetime_dealloc(owner);
     assert(!lmk_alloc_resolve_storage((void *)address));
@@ -92,6 +93,23 @@ static void check_holes(void) {
     assert(!lmk_alloc_resolve_storage(items[i] + 19));
   }
   assert(lm_region_objects(&l) == 1024);
+  lm_region_release(l);
+}
+
+/* A warm lookup must survive ledger reallocations without making a
+ * stale interior address, a different owner, or a deleted payload valid. */
+static void check_lookup_cache(void) {
+  lmk_Lifetime *l = lm_region_new(), *other = lm_region_new();
+  char *p = lmk_chunk_alloc(l, 63, 71);
+  assert(lmk_alloc_resolve_storage(p + 62)->lifetime == l);
+  assert(!lmk_lifetime_contains(l, p + 62, false));
+  assert(!lmk_lifetime_contains(other, p, true));
+  for (unsigned i = 0; i < 128; ++i) lmk_chunk_alloc(l, 8, 71);
+  assert(lmk_lifetime_contains(l, p + 62, true));
+  lmk_chunk_dealloc(l, p);
+  assert(!lmk_alloc_resolve_storage(p + 62));
+  assert(!lmk_alloc_resolve_storage(p));
+  lm_region_release(other);
   lm_region_release(l);
 }
 
@@ -133,6 +151,7 @@ void lmk_main(lmk_Environment *env) {
   }
   check_native(env->thread);
   check_holes();
+  check_lookup_cache();
   check_fanout();
   check_index(env->thread);
   check_retired_blocks(env->thread);

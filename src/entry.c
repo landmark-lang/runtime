@@ -1,5 +1,5 @@
-// Load the runtime feature macros before system headers. On Darwin the
-// layout of ucontext_t depends on _XOPEN_SOURCE at the first include.
+// Load feature macros first. The optional Darwin system context backend
+// requires _XOPEN_SOURCE before any system signal headers.
 #include <lmk/values.h>
 #include <signal.h>
 #include <stdlib.h>

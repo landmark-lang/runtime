@@ -259,8 +259,7 @@ bool lm_task_cancel(lm_Task *const *handle) {
 }
 
 bool lm_task_unwinding(void) {
-    lmk_Task *task = lmk_task_current();
-    return (task && task->propagating) || lm_task_should_cancel();
+    return lm_unwinding_on(lmk_task_current());
 }
 
 /* Each defer temporarily hides the incoming unwind. A new failed await in

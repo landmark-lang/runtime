@@ -343,9 +343,8 @@ static void __lmk_task_pool_expand(void) {
 }
 
 /* Only the scheduler can recycle a stack, after its callback has returned.
- * A ucontext may contain pointers into itself. Keep the record at its
- * original address and reset all task state except the saved context and
- * its mapping. In particular, never carry a cancellation, trace, exception
+ * Reset all task state except the mapping and the context record that
+ * is overwritten at dispatch. Never carry a cancellation, trace, exception
  * or arena reference into the next callback. */
 static void recycle_coroutine(lmk_Runtime *runtime, lmk_Task *task) {
     if (!task->resumable || task->contextInitialized || !task->stackMapping ||
@@ -355,11 +354,9 @@ static void recycle_coroutine(lmk_Runtime *runtime, lmk_Task *task) {
         return;
     }
     uint8_t *record = (uint8_t *)task;
-    memset(record, 0, offsetof(lmk_Task, context));
-    memset(record + offsetof(lmk_Task, resumable), 0,
-           offsetof(lmk_Task, stackSize) - offsetof(lmk_Task, resumable));
+    memset(record, 0, offsetof(lmk_Task, stackSize));
     memset(record + offsetof(lmk_Task, prevWaiter), 0,
-           sizeof(*task) - offsetof(lmk_Task, prevWaiter));
+           offsetof(lmk_Task, context) - offsetof(lmk_Task, prevWaiter));
     task->runtime = runtime; // the loop accounts for this mapping until unmap
     task->next = runtime->idleCoroutines;
     runtime->idleCoroutines = task;
@@ -397,24 +394,23 @@ static uint8_t __lmk_runtime_on_task_post_execute(lmk_Runtime* runtime, lmk_Task
 static void __lmk_switch_to_scheduler(lmk_Task* task, bool finished) {
     lmk_RuntimeSchedulerState* state = &task->runtime->schedulerState;
     START_SWITCH(finished ? NULL : &task->sanitizerStack, state->schedulerBottom, state->schedulerSize);
-    if (swapcontext(&task->context, &state->schedulerContext) < 0) abort();
+    lmk_context_swap(&task->context, &state->schedulerContext);
     if (!finished)
         END_SWITCH(task->sanitizerStack, &state->schedulerBottom, &state->schedulerSize);
 }
 
 static void __lmk_runtime_task_trampoline(void) {
-    for (;;) {
-        lmk_Task *task = $coopTask;
-        END_SWITCH(task->sanitizerStack, &task->runtime->schedulerState.schedulerBottom,
-                   &task->runtime->schedulerState.schedulerSize);
-        if (task->callback) task->callback(task, task->data);
-        else lmk_task_complete(task);
-        /* A returned native state-machine callback may still be blocked.
-         * Only a fully released resumable task enters the idle list. */
-        task->contextInitialized = false;
-        task->sanitizerStack = NULL;
-        __lmk_switch_to_scheduler(task, true);
-    }
+    lmk_Task *task = $coopTask;
+    END_SWITCH(task->sanitizerStack, &task->runtime->schedulerState.schedulerBottom,
+               &task->runtime->schedulerState.schedulerSize);
+    if (task->callback) task->callback(task, task->data);
+    else lmk_task_complete(task);
+    // A completed callback has no frames to resume. A subsequent dispatch
+    // of this stack always enters through a newly initialized context.
+    task->contextInitialized = false;
+    task->sanitizerStack = NULL;
+    __lmk_switch_to_scheduler(task, true);
+    abort();
 }
 
 static void __lmk_runtime_prepare_task_context(lmk_Runtime* runtime, lmk_Task* task) {
@@ -436,12 +432,7 @@ static void __lmk_runtime_prepare_task_context(lmk_Runtime* runtime, lmk_Task* t
         if (mprotect(task->stack,task->stackSize,PROT_READ|PROT_WRITE)) abort();
         runtime->schedulerState.stackBytes += task->stackMappingSize;
     }
-    if (getcontext(&task->context) < 0) abort();
-    task->context.uc_link = &runtime->schedulerState.schedulerContext;
-    task->context.uc_stack.ss_sp = task->stack;
-    task->context.uc_stack.ss_size = task->stackSize;
-    task->context.uc_stack.ss_flags = 0;
-    makecontext(&task->context, __lmk_runtime_task_trampoline, 0);
+    lmk_context_init(&task->context, task->stack, task->stackSize, __lmk_runtime_task_trampoline);
     task->contextInitialized = true;
 }
 
@@ -463,7 +454,7 @@ static void __lmk_runtime_run_task_coop(lmk_Runtime* runtime, lmk_Task* task) {
     $coopRuntime = runtime;
     $coopTask = task;
     START_SWITCH(&runtime->schedulerState.sanitizerStack, task->stack, task->stackSize);
-    if (swapcontext(&runtime->schedulerState.schedulerContext, &task->context) < 0) abort();
+    lmk_context_swap(&runtime->schedulerState.schedulerContext, &task->context);
     END_SWITCH(runtime->schedulerState.sanitizerStack, NULL, NULL);
     $coopTask = null;
     $coopRuntime = null;
@@ -754,10 +745,8 @@ static lmk_Task* __lmk_spawn(lmk_Runtime* runtime, lmk_TaskCallback callback, vo
         runtime->idleCoroutines = task->next;
         runtime->idleCoroutineCount--;
         atomic_init(&task->exceptionFlag, false);
-        // A native call may have changed the previous callback's signal
-        // mask. Start the next callback with the scheduler's saved mask.
-        task->context.uc_sigmask = runtime->schedulerState.schedulerContext.uc_sigmask;
-        task->contextInitialized = true;
+        // A cached stack starts at a fresh trampoline with the scheduler's
+        // floating-point controls, never the last callback's saved state.
     } else {
         task = lmk_task_alloc();
     }
@@ -855,8 +844,7 @@ void lmk_task_raise_error(lmk_Task* task, lmk_Lifetime* lifetime, const char* co
 }
 
 bool lm_task_should_cancel(void) {
-    lmk_Task *task = lmk_task_current();
-    return task ? !task->cleanupDepth && task->cancellationRequested : lm_worker_cancelled();
+    return lm_cancel_on(lmk_task_current());
 }
 
 void lmk_task_yield(void) {

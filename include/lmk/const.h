@@ -9,16 +9,8 @@
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stddef.h>
-#include <ucontext.h>
+#include <lmk/context.h>
 #include <uv.h>
-
-#ifdef __APPLE__
-// The Darwin signal headers can define a shorter ucontext_t if included
-// before _XOPEN_SOURCE. This silently changes task and scheduler offsets
-// across translation units. Require room for the embedded machine context.
-_Static_assert(sizeof(ucontext_t) >= sizeof(*((ucontext_t *)0)->uc_mcontext),
-               "Include Landmark runtime headers before Darwin signal headers");
-#endif
 
 #define LMK_OBJ_MAGIC0 (0xDE)
 #define LMK_OBJ_MAGIC1 (0xAD)
@@ -722,10 +714,6 @@ typedef struct LMK_CACHE_ALIGNED __lmk_Task {
     lmk_LandmarkError* exception;
     lmk_TaskCatchCallback catchHandler;
     void* catchUserData;
-    /**
-     * Cooperative scheduling context and state for CPU-bound yielding.
-     */
-    ucontext_t context;
     /* A stackful task belongs to the event loop that created its context.
      * The task it awaits owns the wakeup until it publishes its result. */
     uint8_t resumable;
@@ -737,7 +725,7 @@ typedef struct LMK_CACHE_ALIGNED __lmk_Task {
     uint8_t contextYielded;
     size_t executionBudget;
     /**
-     * Fixed-size stack reserved for ucontext execution.
+     * Guarded stack reserved for this continuation.
      */
     size_t stackSize;
     uint8_t* stack;
@@ -758,6 +746,10 @@ typedef struct LMK_CACHE_ALIGNED __lmk_Task {
     lmk_LandmarkError *awaitError;
     struct lm_Trace *trace;
     struct lm_Frame *regionFrame;
+
+    /* Backend-specific storage follows every field read by generated code.
+     * The inline cancellation and polling helpers have fixed offsets. */
+    lmk_SwitchContext context;
 } lmk_Task;
 
 typedef struct __lmk_FrameCapture {
@@ -793,7 +785,7 @@ typedef struct LMK_CACHE_ALIGNED __lmk_RuntimeSchedulerState {
     lmk_Task* localHead;
     lmk_Task* localTail;
     lmk_Task* currentTask;
-    ucontext_t schedulerContext;
+    lmk_SwitchContext schedulerContext;
     void* sanitizerStack;
     const void* schedulerBottom;
     size_t schedulerSize;

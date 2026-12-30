@@ -83,9 +83,7 @@ void lm_cleanup_exit(lm_Cleanup saved) {
 }
 
 bool lm_failure_pending(void) {
-  lmk_Task *task = lmk_task_current();
-  return task && task->propagating && task->awaitError &&
-         !lm_task_should_cancel();
+  return lm_failure_on(lmk_task_current());
 }
 
 void lm_rethrow(lmk_LandmarkError *error) {
