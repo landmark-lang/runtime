@@ -5,9 +5,9 @@ project(
     default_options : ['warning_level=3', 'c_std=gnu18']
 )
 
-# First, for our compiler and target language.
 cc = meson.get_compiler('c')
-incdir = include_directories(['./include', '/usr/local/include/'])
+# External dependencies supply their own include paths for the host platform.
+incdir = include_directories('include')
 
 # These arguments are only used to build the shared library
 # not the executables that use the library.
