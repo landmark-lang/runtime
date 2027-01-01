@@ -16,21 +16,6 @@ __attribute__((weak)) void* lmk$onExit(void* receiver, lmk_Context context, ...)
     return NULL;
 }
 
-static void __lmk_thread_dumpCallStack(lmk_CallStack* stack) {
-    if (is_undefined(stack) || stack->current == (size_t)-1) {
-        return;
-    }
-
-    for (size_t i = stack->current + 1; i > 0; i--) {
-        lmk_Context* context = &stack->data[i - 1];
-        if (is_undefined(context->filename) || is_undefined(context->function)) {
-            continue;
-        }
-
-        fprintf(stderr, "  at %s (%s:%zu:%zu)\n", context->function->data, context->filename->data, context->line, context->column);
-    }
-}
-
 static lmk_String __lmk_error_copy(lmk_Lifetime* lifetime, const char* value) {
     const char* text = is_not_undefined(value) ? value : "";
     const size_t length = strlen(text);
@@ -44,22 +29,13 @@ static lmk_String __lmk_error_copy(lmk_Lifetime* lifetime, const char* value) {
     };
 }
 
-static lmk_Context __lmk_hook_context_for_thread(lmk_Thread* thread) {
-    lmk_Context context = {0};
-    context.staticLifetime = __static;
-    if (is_not_undefined(thread) && thread->stack.current != (size_t)-1) {
-        context = thread->stack.data[thread->stack.current];
-    }
-    return context;
-}
-
 void __lmk_runtime_invoke_on_panic(lmk_Thread* thread, lmk_LandmarkError* error) {
-    lmk_Context context = __lmk_hook_context_for_thread(thread);
+    lmk_Context context = {.staticLifetime = __static};
     lmk$onPanic(null, context, thread, error);
 }
 
 void __lmk_runtime_invoke_on_exit(lmk_Thread* thread, int exitCode) {
-    lmk_Context context = __lmk_hook_context_for_thread(thread);
+    lmk_Context context = {.staticLifetime = __static};
     lmk$onExit(null, context, thread, (void*)(intptr_t)exitCode);
 }
 
@@ -108,7 +84,6 @@ void lmk_runtime_panic(lmk_Thread* isolate, lmk_String* str) {
     lmk_runtime_log_error(error);
 
     if (is_not_undefined(thread)) {
-        __lmk_thread_dumpCallStack(&thread->stack);
         if (is_not_undefined(thread->eventLoop) && uv_loop_alive(thread->eventLoop)) {
             uv_stop(thread->eventLoop);
         }

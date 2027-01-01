@@ -142,13 +142,6 @@ void *lmk_arena_realloc(lmk_Arena *arena, void *mem, size_t size) {
     return result;
 }
 
-void lmk_arena_free(void *mem) {
-    // If this could not be validated...
-    if (!lmk_alloc_validate(mem)) {
-        lmk_runtime_panic($mainThread, __lmk_string_new("Cannot deallocate any memory inside of an arena if it was not allocated using the Landmark runtime.", 99, false));
-    }
-}
-
 void lmk_arena_deallocate(lmk_Arena *arena) {
     //? Check for undefined.
     if (is_undefined(arena)) {

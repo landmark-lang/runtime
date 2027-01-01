@@ -49,11 +49,3 @@ bool lm_pattern_valid(lmk_String pattern) {
   lm_regex_free(re);
   return true;
 }
-bool lm_matches(lmk_String pattern, lmk_String input) {
-  lm_Regex *re = lm_regex_compile(pattern);
-  int result = lm_regex_test(re, input);
-  lm_regex_free(re);
-  if (result < 0)
-    lm_fail("Invalid regular expression or input");
-  return result != 0;
-}

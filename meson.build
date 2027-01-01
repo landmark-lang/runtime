@@ -52,6 +52,7 @@ sources = [
     'src/mem/alloc.c',
     'src/mem/arena.c',
     'src/mem/region.c',
+    'src/mem/shared.c',
     'src/mem/lifetime.c',
 
     # For async operations and tasks.

@@ -329,3 +329,12 @@ void lm_channel_close(lm_Channel *const *self) {
     notify(ch->writers.first, false);
   uv_mutex_unlock(&ch->mutex);
 }
+
+/* OnceLock uses a private single-token channel as an async gate. Cancellation
+ * can win after a direct handoff but before the caller installs its defer.
+ * Return that token here, on the same side of the generated checkpoint. */
+void lm_once_enter(lm_Channel *gate) {
+  int64_t token;
+  if (lm_channel_wait_receive(&gate, &token) && lm_task_should_cancel())
+    lm_channel_send(&gate, token);
+}

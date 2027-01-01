@@ -10,10 +10,8 @@ typedef struct __lmk_ReflectPropertyCacheEntry {
 } lmk_ReflectPropertyCacheEntry;
 
 typedef struct __lmk_ReflectPropertyCache {
-    size_t typeId;
     const lmk_Type* type;
     size_t capacity;
-    size_t count;
     lmk_ReflectPropertyCacheEntry* entries;
 } lmk_ReflectPropertyCache;
 
@@ -97,7 +95,6 @@ static void __lmk_reflect_insert_cached_property(lmk_ReflectPropertyCache* cache
     cache->entries[slot].name = property->name;
     cache->entries[slot].nameLen = property->nameLen;
     cache->entries[slot].property = property;
-    cache->count++;
 }
 
 static const lmk_ReflectProperty* __lmk_reflect_find_cached_property(const lmk_ReflectPropertyCache* cache,
@@ -162,8 +159,6 @@ static const lmk_ReflectProperty* __lmk_reflect_find_property(const lmk_Type* ty
                 }
 
                 cache->type = resolved;
-                cache->typeId = resolved->id;
-                cache->count = 0;
                 size_t desired = resolved->propertyCount == 0 ? 0 : __lmk_reflect_next_pow2(resolved->propertyCount * 2);
                 cache->capacity = desired < 8 && desired != 0 ? 8 : desired;
                 if (cache->capacity > 0) {
@@ -213,9 +208,7 @@ void lmk_table_set(int position, lmk_Type type) {
             cache->entries = null;
         }
         cache->type = null;
-        cache->typeId = 0;
         cache->capacity = 0;
-        cache->count = 0;
     }
 }
 
@@ -319,9 +312,7 @@ int lmk_reflect_register_members(int typeId,
             cache->entries = null;
         }
         cache->type = null;
-        cache->typeId = 0;
         cache->capacity = 0;
-        cache->count = 0;
     }
 
     return 0;

@@ -140,6 +140,38 @@ static void check_fanout(void) {
 
 /* No per-object retain is needed for a cycle within the same arena.
  * A field borrow and a task can each keep its containing arena alive. */
+/* Retiring either local arena must not invalidate remaining snapshot owners.
+ * No cross-loop dependency is added to the ordinary arena graph. */
+static void check_shared_leases(void) {
+  lmk_Lifetime *publisher = lm_region_new(), *holder = lm_region_new();
+  lmk_Lifetime *reader = lm_region_new();
+  lm_Shared *original, *loaded;
+  lm_AtomicRef *slot;
+  int64_t number = 41;
+  {
+    LM_FRAME(NULL, publisher);
+    original = lm_shared_new(&number, 1, sizeof(number));
+  }
+  {
+    LM_FRAME(NULL, holder);
+    slot = lm_atomic_ref_new(original);
+  }
+  lm_region_release(publisher);
+  assert(lm_region_count() == 2);
+  {
+    LM_FRAME(NULL, reader);
+    loaded = lm_atomic_ref_load(&slot);
+    assert(lm_atomic_ref_compare(&slot, loaded, loaded));
+  }
+  lm_region_release(holder);
+  assert(lm_region_count() == 1);
+  number = 0;
+  lm_shared_read(loaded, &number, sizeof(number));
+  assert(number == 41);
+  lm_region_release(reader);
+  assert(!lm_region_count() && !lm_region_total());
+}
+
 void lmk_main(lmk_Environment *env) {
   // The subprocess harness verifies that both wrong teardown paths trap.
   if (env->argc == 2) {
@@ -149,6 +181,7 @@ void lmk_main(lmk_Environment *env) {
     if (!strcmp(env->argv[1], "retire-managed")) lmk_lifetime_retire(lm_region_new());
     abort();
   }
+  check_shared_leases();
   check_native(env->thread);
   check_holes();
   check_lookup_cache();

@@ -125,10 +125,6 @@ typedef enum {
 } lmk_CompleterState;
 
 typedef enum {
-    lmk_ThreadStandard = 0,
-} lmk_ThreadKind;
-
-typedef enum {
     lmk_UvRequestNone = 0,
     lmk_UvRequestConnect,
     lmk_UvRequestWrite,
@@ -584,26 +580,6 @@ inline static lmk_TaskScope lmk_task_scope(lmk_Lifetime* lifetime,
 }
 
 /**
- * A structure that represents the stack of any given thread.
- */
-typedef struct __lmk_Stack {
-    /**
-     * The index of the current stack frame.
-     */
-    size_t current;
-
-    /**
-     * The current capacity of this stack.
-     */
-    size_t capacity;
-
-    /**
-     * The stack that was allocated for this
-     */
-    lmk_Context* data;
-} lmk_CallStack;
-
-/**
  * A structure that represents a single isolate of execution of Landmark code. This actually tucks away all of the inconvenient
  * logic of managing juggling different event loops in different threads. Kind of.
  */
@@ -618,11 +594,6 @@ typedef struct __lmk_Thread {
      * The ID of this thread. This matches the OS dependent
      */
     uv_thread_t threadID;
-
-    /**
-     * This thread's stack.
-     */
-    lmk_CallStack stack;
 
     /**
      * Tokio-style cooperative runtime state bound to this loop.
@@ -970,19 +941,9 @@ extern lmk_TypeTable* $typeTable;
 /* Each independent Landmark loop owns its static arena. */
 extern _Thread_local lmk_Lifetime* __static;
 
-/**
- * The total number of objects that have been allocated since the start of this program. This is particularly useful because sometimes it is a useful debugging metric and
- * can be used to profile an application at different periods. I guess.
- */
-extern int $objectCount;
-
 // For managing the default thread and the state of threads internally.
-lmk_Thread* __lmk_thread_initPrimary();
+lmk_Thread* __lmk_thread_initPrimary(void);
 lmk_Environment* __lmk_env_init(char** args);
-lmk_Context __lmk_context_make(lmk_String* file, lmk_String* function, size_t line, size_t column);
-void __lmk_context_save(lmk_Thread* thread, lmk_Context context);
-void __lmk_context_drop(lmk_Thread* thread);
-
 // For allocating memory used by the runtime internally.
 void* __lmk_chunk_alloc(size_t size);
 void* __lmk_chunk_realloc(void* ptr, size_t size);
@@ -991,7 +952,6 @@ void __lmk_chunk_dealloc(void* address);
 
 // For using strings inside the runtime internally...
 lmk_String* __lmk_string_new(const char* data, size_t length, uint8_t growable);
-void __lmk_string_destroy(lmk_String* string);
 
 /* Native lifetime trees use explicit deallocation or retirement. They
  * cannot adopt a managed Context. A managed pin also retains the region,
@@ -1170,7 +1130,6 @@ void lmk_libc_free(void* chunk);
 void* lmk_libc_malloc(size_t size);
 void* lmk_arena_alloc(lmk_Arena* arena, size_t size, int type);
 void* lmk_arena_realloc(lmk_Arena* arena, void* mem, size_t size);
-void lmk_arena_free(void* mem);
 
 // For reading memory.
 uint8_t* lmk_getRawOf(void* value);
@@ -1187,10 +1146,8 @@ lmk_String* lmk_string_new(lmk_Lifetime* lifetime, char* data, size_t length, ui
 void lmk_string_destroy(lmk_Lifetime* lifetime, lmk_String* string);
 
 // For threading.
-lmk_Thread* lmk_thread_init();
-lmk_Thread* lmk_thread_initKind(lmk_ThreadKind kind);
+lmk_Thread* lmk_thread_init(void);
 lmk_Thread* lmk_thread_initNamed(const char* name);
-lmk_Thread* lmk_thread_initKindNamed(lmk_ThreadKind kind, const char* name);
 int lmk_thread_start(lmk_Thread* thread, lmk_ThreadEntryPoint entry);
 int lmk_thread_setup(lmk_Thread* thread);
 void lmk_thread_join(lmk_Thread* thread);

@@ -13,7 +13,6 @@
 extern void lmk_main(lmk_Environment* env);
 
 // For the globals required to maintain the program state.
-int $objectCount = 0;
 lmk_TypeTable* $typeTable = null;
 lmk_Thread* $mainThread = null;
 _Thread_local lmk_Lifetime* __static = null;

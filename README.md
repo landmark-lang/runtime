@@ -210,7 +210,11 @@ On POSIX, hosted startup ignores `SIGPIPE` if its disposition was the default. A
 
 ## Lifetime Guardrails
 
-ABI 5 allocates generated values in growable linked lifetime arenas. `lm_Frame` belongs to the executing task and restores its parent on every exit. `lm_region_retain` and `lm_region_release` count owners of a whole lifetime. `lm_region_hold` records a typed dependency on storage, including interior addresses. Cyclic dependencies share one count. Only the owning event loop changes this graph.
+Shared snapshots use a separate immutable region in `src/mem/shared.c`. A local lease is an ordinary arena allocation with a teardown callback. One atomic count covers the leases and publication slots for that region. Landmark assignments share the local lease. An `AtomicRef` mutex protects selecting a snapshot and acquiring its count in the same operation. Swapping transfers the old count to the returned lease. A final release can run on any thread because the sealed bytes have no managed pointers or destructors. Strings and arrays are reconstructed in the reader's destination arena.
+
+A `OnceLock` combines a private atomic slot with a one-token `IntChannel`. Contended tasks park on their own loops. A cancellation arriving after token handoff and before the Landmark defer is installed returns the token in `lm_once_enter`. Initializers run outside the slot mutex.
+
+ABI 6 allocates generated values in growable linked lifetime arenas. `lm_Frame` belongs to the executing task and restores its parent on every exit. `lm_region_retain` and `lm_region_release` count owners of a whole lifetime. `lm_region_hold` records a typed dependency on storage, including interior addresses. Cyclic dependencies share one count. Only the owning event loop changes this graph.
 
 Native code pairs `lmk_lifetime_new` with `lmk_lifetime_dealloc` or the native retirement protocol. Size, capacity, object count and ownership queries leave this lifetime native. It reports zero graph references. Pair `lm_region_new` with `lm_region_release` for managed storage. Mixing the teardown protocols traps. A managed pin retains its entire group and the last unpin can destroy it immediately. Only the owner thread edits the ledger and graph. Borrowed native handles must obey their separate synchronization contracts.
 

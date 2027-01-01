@@ -119,36 +119,30 @@ static void __lmk_thread_bootstrap(void* data) {
     __lmk_thread_mark_inactive(thread);
 }
 
-lmk_Thread* lmk_thread_initKindNamed(lmk_ThreadKind kind, const char* name) {
-    (void)kind;
-    lmk_Thread* thread = __lmk_chunk_alloc(sizeof(lmk_Thread));
-    memset(thread, 0, sizeof(lmk_Thread));
-    thread->eventLoop = (uv_loop_t*)__lmk_chunk_alloc(sizeof(uv_loop_t));
-    thread->runtime = (lmk_Runtime*)__lmk_chunk_alloc(sizeof(lmk_Runtime));
-    thread->threadID = (uv_thread_t)0;
-    thread->primary = false;
+/* The primary thread borrows libuv's default loop. Only secondary
+ * threads need to reserve their own loop in the static arena. */
+static lmk_Thread* new_thread(const char* name, uv_loop_t* loop) {
+    lmk_Thread* thread = __lmk_chunk_alloc(sizeof(*thread));
+    thread->eventLoop = loop;
+    thread->runtime = __lmk_chunk_alloc(sizeof(*thread->runtime));
     thread->name = __lmk_thread_make_name(name);
-    thread->uncaught_error = null;
     atomic_init(&thread->active, false);
-
-    thread->stack.capacity = 32;
-    thread->stack.data = __lmk_chunk_alloc(sizeof(lmk_Context) * thread->stack.capacity);
-    thread->stack.current = (size_t)-1;
-
-    thread->eventLoop->data = thread;
     return thread;
 }
 
-lmk_Thread* lmk_thread_initKind(lmk_ThreadKind kind) {
-    return lmk_thread_initKindNamed(kind, null);
-}
-
-lmk_Thread* lmk_thread_init() {
-    return lmk_thread_initKind(lmk_ThreadStandard);
+lmk_Thread* __lmk_thread_initPrimary(void) {
+    lmk_Thread* thread = new_thread(NULL, uv_default_loop());
+    thread->threadID = uv_thread_self();
+    thread->primary = true;
+    return thread;
 }
 
 lmk_Thread* lmk_thread_initNamed(const char* name) {
-    return lmk_thread_initKindNamed(lmk_ThreadStandard, name);
+    return new_thread(name, __lmk_chunk_alloc(sizeof(uv_loop_t)));
+}
+
+lmk_Thread* lmk_thread_init(void) {
+    return lmk_thread_initNamed(NULL);
 }
 
 int lmk_thread_setup(lmk_Thread* thread) {

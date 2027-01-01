@@ -203,8 +203,28 @@ typedef void (*lm_OutcomePack)(void *, lm_AwaitStatus, const void *,
                                const lmk_LandmarkError *);
 lm_Task *lm_task_observe(lm_Task *source, lm_OutcomePack pack, size_t width);
 int lm_wait_request(lmk_UvRequest *request);
+/* Each SharedRef lease belongs to a local arena. Only sealed data and
+ * synchronized slots cross loops. The emitter checks payload layouts. */
+typedef struct lm_Shared lm_Shared;
+typedef struct lm_AtomicRef lm_AtomicRef;
+lm_Shared *lm_shared_new(const void *data, size_t count, size_t width);
+void lm_shared_read(lm_Shared *handle, void *out, size_t size);
+lmk_String lm_shared_text(lm_Shared *handle);
+lmk_Array lm_shared_array(lm_Shared *handle, size_t width);
+bool lm_shared_same(lm_Shared *const *self, lm_Shared *other);
+lm_AtomicRef *lm_atomic_ref_new(lm_Shared *initial);
+lm_AtomicRef *lm_atomic_ref_empty(void);
+bool lm_atomic_ref_ready(lm_AtomicRef *const *self);
+void lm_atomic_ref_read(lm_AtomicRef *handle, void *out, size_t size);
+lm_Shared *lm_atomic_ref_load(lm_AtomicRef *const *self);
+void lm_atomic_ref_store(lm_AtomicRef *const *self, lm_Shared *value);
+lm_Shared *lm_atomic_ref_swap(lm_AtomicRef *const *self, lm_Shared *value);
+bool lm_atomic_ref_compare(lm_AtomicRef *const *self, lm_Shared *expected,
+                           lm_Shared *value);
+
 typedef struct lm_Atomic lm_Atomic;
 typedef struct lm_Channel lm_Channel;
+void lm_once_enter(lm_Channel *gate);
 lm_Task *lm_parallel(lm_TaskWork work, const void *input, size_t inputWidth,
                      size_t outputWidth);
 /* Launch a separate scheduler. Only the typed adapter and its checked
@@ -272,7 +292,6 @@ typedef struct lm_Regex lm_Regex;
 lm_Regex *lm_regex_compile(lmk_String pattern);
 int lm_regex_test(const lm_Regex *re, lmk_String input);
 void lm_regex_free(lm_Regex *re);
-bool lm_matches(lmk_String pattern, lmk_String input);
 bool lm_pattern_valid(lmk_String pattern);
 
 lm_Task *lm_task_then(lm_Task *source, lm_TaskSuccessWork work, void *capture,
