@@ -448,11 +448,8 @@ void lm_condition_notify_all(lm_Condition *const *self) {
     lm_mutex_detach(event->waiters.head);
 }
 
-/* Reuse the same FIFO handoff and cancellation path as withLock without
- * allocating a closure for every channel operation. Nonblocking callers
- * may proceed only if no other task has reserved the next turn. */
-void lm_admit(lm_Mutex *gate) { lm_mutex_acquire(&gate); }
-void lm_depart(lm_Mutex *gate) { lm_mutex_release(&gate); }
+/* Channels can progress inside their own reserved turn. A mutex also
+ * checks its active guard generation to reject recursive tryAcquire. */
 bool lm_may_enter(lm_Mutex *gate) {
   if (!gate || gate->loop != lmk_task_current()->runtime)
     lm_fail("Invalid admission gate");

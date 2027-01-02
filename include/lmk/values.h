@@ -255,9 +255,7 @@ void lm_mutex_acquire(lm_Mutex *const *self);
 void lm_mutex_release(lm_Mutex *const *self);
 void lm_mutex_detach(lmk_Task *task);
 
-/* Private by-value bindings for FIFO admission to compound operations. */
-void lm_admit(lm_Mutex *gate);
-void lm_depart(lm_Mutex *gate);
+/* Check FIFO admission without acquiring or queuing a waiter. */
 bool lm_may_enter(lm_Mutex *gate);
 
 /* An event-loop generation changes on each broadcast. The observed
