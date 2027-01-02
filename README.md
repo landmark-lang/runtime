@@ -490,6 +490,10 @@ On Darwin, independent unicast binds can send all traffic to one socket. TCP por
 
 `src/io/http.c` parses one bounded HTTP/1 head into an arena-owned copy. A handler can keep request fields after the input buffer is refilled. Each body feed returns the first unread offset and uses the same arena as the head. The Landmark reader retains pipelined bytes and enforces absolute deadlines. Response validation precedes the first write. The HTTP/1 writer builds a single contiguous message and caches the formatted date for one second on the loop.
 
+The HTTP/1 decoder starts with an `HttpMessage` so existing native accessors can read the completed descriptor without a cast to the larger decoder. Chunk state, remaining bytes and framing limits stay private to HTTP/1. HTTP/2 stores stream identity and interim response state on the stream and allocates just the message descriptor in the stream arena. Only an HTTP/1 decoder may be passed to `lm_http_feed`.
+
+At handoff, Landmark captures the method, target, body, protocol, persistence flag and field arrays. Their descriptors reference arena storage, never a reusable network buffer. The parser handle stays out of application callbacks. The request cache belongs to the exchange or stream job, and each successfully materialized index is shared by copies of that request.
+
 `src/io/http2.c` uses libnghttp2 1.64 or later for frame processing, HPACK and flow control. Meson includes the adapter when that dependency is present. The provider has no socket access. Native callbacks populate one region per stream. Dispatch attaches that region to a short-lived handler task. A reset requests cancellation before dropping the provider reference. The handler's region edge protects its input until cleanup completes. A single Landmark writer coalesces small frames and copies provider output before suspending. The next read cannot overwrite input while the session owner is processing a batch.
 
 ### Datagram/network

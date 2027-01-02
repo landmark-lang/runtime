@@ -21,7 +21,9 @@ typedef struct {
     lmk_String host, authority, output;
     size_t offset, metadata;
     int64_t deadline;
-    bool ready, answered, rejected, trailers;
+    /* Stream identity and interim replies belong to the protocol driver. */
+    int32_t id;
+    bool ready, answered, rejected, trailers, expect;
 } Stream;
 typedef struct {
     nghttp2_session *wire;
@@ -96,7 +98,8 @@ static int begin(nghttp2_session *wire, const nghttp2_frame *frame, void *user) 
         s->arena = lm_region_new();
         LM_FRAME(NULL, s->arena);
         s->message = lm_new_block(sizeof(HttpMessage));
-        *s->message = (HttpMessage){.stream = id, .version = 20, .limit = session->limit};
+        s->id = id;
+        *s->message = (HttpMessage){.version = 20};
         s->cancel = lm_cancel_source();
         s->deadline = lm_monotonic_ms() + 10000;
         if (nghttp2_session_set_stream_user_data(wire, id, s))
@@ -123,7 +126,7 @@ static void add_field(lmk_Array *pairs, lmk_String key, lmk_String value) {
 static int header(nghttp2_session *wire, const nghttp2_frame *frame, const uint8_t *name, size_t n,
                   const uint8_t *value, size_t length, uint8_t flags, void *user) {
     (void)flags;
-    (void)user;
+    Session *session = user;
     int32_t id = frame->hd.stream_id;
     Stream *s = lookup(wire, id);
     if (!s || s->rejected)
@@ -159,13 +162,13 @@ static int header(nghttp2_session *wire, const nghttp2_frame *frame, const uint8
         if (same(name, n, "expect")) {
             if (!same(value, length, "100-continue"))
                 return reset(wire, id, NGHTTP2_PROTOCOL_ERROR);
-            m->expect = true;
+            s->expect = true;
         }
         if (same(name, n, "content-length")) {
             size_t count = 0;
             for (size_t i = 0; i < length; i++) {
                 unsigned d = value[i] - '0';
-                if (d > 9 || (count = count * 10 + d) > m->limit)
+                if (d > 9 || (count = count * 10 + d) > session->limit)
                     return reset(wire, id, NGHTTP2_CANCEL);
             }
         }
@@ -182,10 +185,10 @@ static int data_chunk(nghttp2_session *wire, uint8_t flags, int32_t id, const ui
     if (!s || s->rejected || !n)
         return 0;
     HttpMessage *m = s->message;
-    if (n > m->limit - m->body.length || n > TOTAL_BODY - session->incoming)
+    if (n > session->limit - m->body.length || n > TOTAL_BODY - session->incoming)
         return reset(wire, id, NGHTTP2_CANCEL);
     LM_FRAME(NULL, s->arena);
-    http_append(m, data, n);
+    http_append(m, data, n, session->limit);
     session->incoming += n;
     return 0;
 }
@@ -214,7 +217,7 @@ static int received(nghttp2_session *wire, const nghttp2_frame *frame, void *use
             LM_FRAME(NULL, s->arena);
             add_field(&m->fields, lm_text("host", 4), host);
         }
-        if (m->expect && !(frame->hd.flags & NGHTTP2_FLAG_END_STREAM)) {
+        if (s->expect && !(frame->hd.flags & NGHTTP2_FLAG_END_STREAM)) {
             nghttp2_nv cont = nv(":status", (lmk_String){0, 3, (uint8_t *)"100"});
             if (nghttp2_submit_headers(wire, 0, id, NULL, &cont, 1, NULL) < 0)
                 return NGHTTP2_ERR_CALLBACK_FAILURE;
@@ -274,7 +277,7 @@ int64_t lm_h2_ready(void *ptr) {
     for (size_t i = 0; i < STREAMS; i++) {
         Stream *s = &session->streams[i];
         if (s->ready)
-            return s->message->stream;
+            return s->id;
     }
     return 0;
 }

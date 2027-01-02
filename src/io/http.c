@@ -203,6 +203,17 @@ lmk_String lm_http_component(void *ptr, bool query) {
     return lm_text((const char *)t.data + begin, end - begin);
 }
 
+/* HTTP/1 alone needs incremental framing state. Keep the decoded message
+ * first so the existing opaque handle is also a valid HttpMessage pointer.
+ * Only parse/feed/done/expect inspect the decoder tail. HTTP/2 hands off a
+ * standalone HttpMessage and never allocates this state. */
+typedef struct {
+    HttpMessage message;
+    size_t remaining, limit, overhead;
+    enum { FIXED, SIZE_LINE, DATA, DATA_END, TRAILERS } phase;
+    bool expect, done;
+} HttpDecoder;
+
 /* Reject ambiguous framing before passing even the first byte to a handler.
  * Preserve the complete, ordered field list for the lazy Landmark multimap. */
 void *lm_http_parse(lmk_Array buf, int64_t start, int64_t end, int64_t limit) {
@@ -218,8 +229,10 @@ void *lm_http_parse(lmk_Array buf, int64_t start, int64_t end, int64_t limit) {
     if (!sep || sep >= line - 9 || memcmp(line - 9, " HTTP/1.", 8) ||
         (line[-1] != '0' && line[-1] != '1'))
         goto bad;
-    HttpMessage *m = lm_new_block(sizeof(*m));
-    *m = (HttpMessage){.version = line[-1] == '1' ? 11 : 10, .limit = (size_t)limit};
+    HttpDecoder *decoder = lm_new_block(sizeof(*decoder));
+    *decoder = (HttpDecoder){.limit = (size_t)limit};
+    HttpMessage *m = &decoder->message;
+    m->version = line[-1] == '1' ? 11 : 10;
     m->method = cut(p, sep);
     m->target = cut(sep + 1, line - 9);
     if (equal(m->method, "CONNECT")) {
@@ -263,7 +276,7 @@ void *lm_http_parse(lmk_Array buf, int64_t start, int64_t end, int64_t limit) {
                 unsigned d = v.data[i] - '0';
                 if (d > 9)
                     goto bad;
-                if ((m->remaining = m->remaining * 10 + d) > m->limit) {
+                if ((decoder->remaining = decoder->remaining * 10 + d) > decoder->limit) {
                     error = "HTTP_BODY";
                     goto bad;
                 }
@@ -272,13 +285,13 @@ void *lm_http_parse(lmk_Array buf, int64_t start, int64_t end, int64_t limit) {
             if (length || chunked || m->version != 11 || !ascii(v, "chunked"))
                 goto bad;
             chunked = true;
-            m->phase = SIZE_LINE;
+            decoder->phase = SIZE_LINE;
         } else if (equal(k, "expect")) {
-            if (m->expect || m->version != 11 || !ascii(v, "100-continue")) {
+            if (decoder->expect || m->version != 11 || !ascii(v, "100-continue")) {
                 error = "HTTP_EXPECT";
                 goto bad;
             }
-            m->expect = true;
+            decoder->expect = true;
         } else if (equal(k, "upgrade"))
             m->keep = false;
     }
@@ -291,8 +304,8 @@ void *lm_http_parse(lmk_Array buf, int64_t start, int64_t end, int64_t limit) {
         pairs[count++] = authority;
     }
     m->fields = lm_array(pairs, count, sizeof(lmk_String));
-    m->done = !chunked && !m->remaining;
-    return m;
+    decoder->done = !chunked && !decoder->remaining;
+    return decoder;
 bad:
     http_error(error);
     return NULL;
@@ -352,17 +365,15 @@ static bool extensions(uint8_t *p, uint8_t *end) {
 
 /* Grow only in proportion to received bytes. A large advertised length
  * alone must not reserve that many bytes for every idle connection. */
-void http_append(HttpMessage *m, const uint8_t *p, size_t n) {
+void http_append(HttpMessage *m, const uint8_t *p, size_t n, size_t limit) {
     lmk_String *b = &m->body;
     size_t wanted = b->length + n;
     if (wanted >= b->capacity) {
         size_t cap = b->capacity ? b->capacity * 2 : 256;
         if (cap <= wanted)
             cap = wanted + 1;
-        if (cap > m->limit + 1)
-            cap = m->limit + 1;
-        if (m->version != 20 && m->phase == FIXED && cap > b->length + m->remaining + 1)
-            cap = b->length + m->remaining + 1;
+        if (cap > limit + 1)
+            cap = limit + 1;
         uint8_t *next = lmk_chunk_alloc(lm_destination(), cap, lmk_TypeByte);
         if (b->length)
             memcpy(next, b->data, b->length);
@@ -379,31 +390,34 @@ void http_append(HttpMessage *m, const uint8_t *p, size_t n) {
  * never a byte of the next pipelined request. */
 int64_t lm_http_feed(void *ptr, lmk_Array buf, int64_t start, int64_t end) {
     HttpMessage *m = ptr;
-    if (!m || !buf.data || start < 0 || end < start || (uint64_t)end > buf.length || buf.width != 1)
+    if (!m || m->version == 20 || !buf.data || start < 0 || end < start ||
+        (uint64_t)end > buf.length || buf.width != 1)
         goto bad;
+    HttpDecoder *decoder = ptr;
     uint8_t *base = buf.data, *p = base + start, *stop = base + end;
-    while (p < stop && !m->done) {
-        if (m->phase == DATA || m->phase == FIXED) {
+    while (p < stop && !decoder->done) {
+        if (decoder->phase == DATA || decoder->phase == FIXED) {
             size_t n = (size_t)(stop - p);
-            if (n > m->remaining)
-                n = m->remaining;
-            http_append(m, p, n);
+            if (n > decoder->remaining)
+                n = decoder->remaining;
+            size_t bound = decoder->phase == FIXED ? m->body.length + decoder->remaining : decoder->limit;
+            http_append(m, p, n, bound);
             p += n;
-            if (!(m->remaining -= n)) {
-                if (m->phase == FIXED)
-                    m->done = true;
+            if (!(decoder->remaining -= n)) {
+                if (decoder->phase == FIXED)
+                    decoder->done = true;
                 else
-                    m->phase = DATA_END;
+                    decoder->phase = DATA_END;
             }
             continue;
         }
-        if (m->phase == DATA_END) {
+        if (decoder->phase == DATA_END) {
             if (stop - p < 2)
                 break;
             if (*p != '\r' || p[1] != '\n')
                 goto bad;
             p += 2;
-            m->phase = SIZE_LINE;
+            decoder->phase = SIZE_LINE;
             continue;
         }
         uint8_t *line = line_end(p, stop);
@@ -412,23 +426,23 @@ int64_t lm_http_feed(void *ptr, lmk_Array buf, int64_t start, int64_t end) {
                 goto bad;
             break;
         }
-        if ((m->overhead += line + 2 - p) > 65536)
+        if ((decoder->overhead += line + 2 - p) > 65536)
             goto bad;
-        if (m->phase == SIZE_LINE) {
+        if (decoder->phase == SIZE_LINE) {
             if (line == p || hex(*p) < 0)
                 goto bad;
             while (p < line && hex(*p) >= 0) {
-                m->remaining = m->remaining * 16 + hex(*p++);
-                if (m->remaining > m->limit - m->body.length) {
+                decoder->remaining = decoder->remaining * 16 + hex(*p++);
+                if (decoder->remaining > decoder->limit - m->body.length) {
                     http_error("HTTP_BODY");
                     return end;
                 }
             }
             if (!extensions(p, line))
                 goto bad;
-            m->phase = m->remaining ? DATA : TRAILERS;
+            decoder->phase = decoder->remaining ? DATA : TRAILERS;
         } else if (line == p)
-            m->done = true;
+            decoder->done = true;
         else {
             if (!m->trailers.data) {
                 m->trailers = lm_array(NULL, 2 * HTTP_FIELDS, sizeof(lmk_String));
@@ -450,8 +464,14 @@ bad:
     return end;
 }
 
-bool lm_http_done(void *m) { return m && ((HttpMessage *)m)->done; }
-bool lm_http_expect(void *m) { return m && ((HttpMessage *)m)->expect; }
+/* An HTTP/2 message can reach callers only after END_STREAM. Never
+ * access an HTTP/1 decoder tail through a standalone stream message. */
+bool lm_http_done(void *m) {
+    return m && (((HttpMessage *)m)->version == 20 || ((HttpDecoder *)m)->done);
+}
+bool lm_http_expect(void *m) {
+    return m && ((HttpMessage *)m)->version != 20 && ((HttpDecoder *)m)->expect;
+}
 bool lm_http_keep(void *m) { return m && ((HttpMessage *)m)->keep; }
 int64_t lm_http_version(void *m) { return m ? ((HttpMessage *)m)->version : 0; }
 lmk_String lm_http_method(void *m) { return m ? ((HttpMessage *)m)->method : (lmk_String){0}; }

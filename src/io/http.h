@@ -9,14 +9,12 @@ enum { HTTP_FIELDS = 100, HTTP_HEAD = 8192, HTTP_BODY = 8388608 };
 typedef struct {
     lmk_String method, target, body;
     lmk_Array fields, trailers;
-    int32_t stream;
     int version;
-    bool keep, expect, done;
-    size_t remaining, limit, overhead;
-    enum { FIXED, SIZE_LINE, DATA, DATA_END, TRAILERS } phase;
+    bool keep;
 } HttpMessage;
 
-void http_append(HttpMessage *m, const uint8_t *p, size_t n);
+/* Grow a decoded body up to the protocol owner's checked allocation bound. */
+void http_append(HttpMessage *m, const uint8_t *p, size_t n, size_t limit);
 void http_error(const char *code);
 bool http_forbidden_trailer(lmk_String name);
 bool http_valid_target(lmk_String method, lmk_String target);
